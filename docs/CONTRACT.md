@@ -58,6 +58,7 @@ Calls block and may wait on the network, so Messages makes them off the main thr
 | `setListener(listener)` | The one listener; `null` clears it. A listener whose process dies is cleared. |
 | `events(afterSeq, limit)` | Stored events after `afterSeq`, oldest first. |
 | `ack(seq)` | Drops events up to and including `seq`. |
+| `setStandby(network, standby)` | Version 3. Puts a network on standby for Messages' server bridge, or takes it off (Staying connected). |
 
 ### Login
 
@@ -122,6 +123,11 @@ the network's own app posting a notification (the bridge's notification listener
 `connect()`. Then it disconnects, and the account shows `SLEEPING`. There is no permanent foreground service.
 Messages should unbind when it leaves the screen and its work is done, or the bridge stays connected.
 
+A network on standby (`setStandby`, kept across restarts until logout) stands in for the person's bridge on their own
+server, which Messages uses while it works. It ignores the listener, the network app's notifications and the catch-up,
+and connects only for `connect()`, a send or a read receipt, and once 24 hours after it last connected, so a linked
+device isn't unlinked and an ended session shows before Messages needs it. The status page says it's standing by.
+
 ## Changing the contract
 
 - **Adding** a method (at the end of `IBridge`), a field (at the end of a parcelable), a constant or an event type:
@@ -131,5 +137,5 @@ Messages should unbind when it leaves the screen and its work is done, or the br
 - **Never** reorder, remove or retype a method or a field, or reuse a constant's value.
 - **Breaking** changes get a new interface (`IBridge2`) and bind action beside the old ones, kept until every Messages in
   TStore uses the new one. `minClientVersion` lets the bridge send an old Messages to update.
-- Version 2 added `LoginStep.waitForUrl`.
+- Version 2 added `LoginStep.waitForUrl`. Version 3 added `setStandby`.
 - A change lands in this repo and in Messages' copy (`android/app/src/main/aidl` and the Kotlin file) on the same day.

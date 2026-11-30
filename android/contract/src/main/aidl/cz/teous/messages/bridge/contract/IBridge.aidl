@@ -19,7 +19,7 @@ import cz.teous.messages.bridge.contract.SendRequest;
  * network that can't do it UnsupportedOperationException. Calls may block on the network: never on the main thread.
  */
 interface IBridge {
-    const int VERSION = 2;
+    const int VERSION = 3;
 
     BridgeInfo info();
     NetworkInfo[] networks();
@@ -52,4 +52,11 @@ interface IBridge {
     Event[] events(long afterSeq, int limit);
     /** Drops every event up to and including seq. */
     void ack(long seq);
+
+    /**
+     * Version 3. Puts the network on standby, or takes it off: on standby it connects only when asked (connect, a send,
+     * a read receipt) and once a day, not for Messages' listener, its app's notifications or the catch-up. Kept across
+     * restarts until logout.
+     */
+    void setStandby(String network, boolean standby);
 }

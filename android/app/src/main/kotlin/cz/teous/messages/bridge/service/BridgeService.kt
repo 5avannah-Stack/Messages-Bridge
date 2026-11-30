@@ -93,6 +93,8 @@ open class BridgeService : Service() {
         override fun events(afterSeq: Long, limit: Int): Array<Event> = call { hub.events(afterSeq, limit).toTypedArray() }
 
         override fun ack(seq: Long) = call { hub.ack(seq) }
+
+        override fun setStandby(network: String, standby: Boolean) = call { hub.setStandby(network, standby) }
     }
 }
 

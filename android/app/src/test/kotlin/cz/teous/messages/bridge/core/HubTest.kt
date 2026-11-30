@@ -47,11 +47,11 @@ class HubTest {
         root.deleteRecursively()
     }
 
-    private fun hub(paired: Boolean = true): Hub {
+    private fun hub(paired: Boolean = true, now: () -> Long = System::currentTimeMillis): Hub {
         // Paired before the hub opens, as a store left by an earlier run; a logout's fresh connector isn't.
         if (paired) File(root, "networks/${FakeConnector.ID}").apply { mkdirs() }.resolve("paired").writeText("1")
         val factory = ConnectorFactory { dir, sink -> FakeConnector(dir, sink).also { fake = it } }
-        return Hub(context, root, mapOf(FakeConnector.ID to factory), Executors.newSingleThreadExecutor(), Executors.newSingleThreadScheduledExecutor(), { wakes.incrementAndGet() })
+        return Hub(context, root, mapOf(FakeConnector.ID to factory), Executors.newSingleThreadExecutor(), Executors.newSingleThreadScheduledExecutor(), { wakes.incrementAndGet() }, now)
             .also { hubs += it }
     }
 
@@ -203,6 +203,57 @@ class HubTest {
         assertFalse(fake.isLoggedIn)
         assertEquals(AccountState.LOGGED_OUT, hub.accountStates().single().state)
         assertTrue(hub.events(0, 100).none { it.type == Event.TYPE_MESSAGE })
+    }
+
+    @Test
+    fun aNetworkOnStandbyConnectsOnlyWhenAsked() {
+        val hub = hub()
+        // Connected once just now, so the daily connection isn't due.
+        hub.wake(FakeConnector.ID, 200)
+        waitFor("connected") { hub.accountStates().single().state == AccountState.CONNECTED }
+        hub.setStandby(FakeConnector.ID, true)
+        waitFor("asleep") { hub.accountStates().single().state == AccountState.SLEEPING }
+        fake.calls.clear()
+        hub.setListener(object : IBridgeListener.Stub() {
+            override fun onEvents(events: Array<out Event>?) = Unit
+        })
+        hub.wake(FakeConnector.ID, 200)
+        hub.wake(null, 200)
+        Thread.sleep(300)
+        assertFalse(fake.calls.contains("connect"))
+        hub.connect(FakeConnector.ID)
+        waitFor("connected when asked") { fake.calls.contains("connect") }
+        hub.setStandby(FakeConnector.ID, false)
+        assertFalse(hub.isStandby(FakeConnector.ID))
+    }
+
+    @Test
+    fun aNetworkOnStandbyStillConnectsOnceADay() {
+        var clock = Hub.KEEPALIVE_MS + 1_000_000L
+        val hub = hub(now = { clock })
+        hub.setStandby(FakeConnector.ID, true)
+        // Never connected: the daily connection is due at once.
+        hub.wake(null, 200)
+        waitFor("first connection") { fake.calls.contains("connect") }
+        waitFor("connected") { hub.accountStates().single().state == AccountState.CONNECTED }
+        fake.calls.clear()
+        clock += 60_000
+        hub.wake(null, 200)
+        Thread.sleep(300)
+        assertFalse(fake.calls.contains("connect"))
+        clock += Hub.KEEPALIVE_MS
+        hub.wake(null, 200)
+        waitFor("next day's connection") { fake.calls.contains("connect") }
+    }
+
+    @Test
+    fun standbySurvivesARestartAndLogoutClearsIt() {
+        hub().apply { setStandby(FakeConnector.ID, true) }.close()
+        hubs.clear()
+        val again = hub()
+        assertTrue(again.isStandby(FakeConnector.ID))
+        again.logout(FakeConnector.ID)
+        assertFalse(again.isStandby(FakeConnector.ID))
     }
 
     companion object {

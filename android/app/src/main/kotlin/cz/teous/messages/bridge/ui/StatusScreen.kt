@@ -51,10 +51,12 @@ import cz.teous.messages.bridge.core.Hub
 fun StatusScreen(hub: Hub, messages: MessagesApp, wakeGranted: Boolean, onAllowWake: () -> Unit, onSource: () -> Unit) {
     val accounts by hub.accounts.collectAsState()
     val attached by hub.attached.collectAsState()
-    StatusScreen(accounts, hub.networks().associate { it.id to it.name }, attached, messages, wakeGranted, onAllowWake, onSource)
+    // Read with each change of the accounts, which a standby switch's reconnect or sleep brings.
+    val standby = accounts.map { it.network }.filter { hub.networkIds.contains(it) && hub.isStandby(it) }.toSet()
+    StatusScreen(accounts, hub.networks().associate { it.id to it.name }, attached, messages, wakeGranted, onAllowWake, onSource, standby)
 }
 
-/** [names] are the networks' names by id. */
+/** [names] are the networks' names by id; [standby] the networks standing by for Messages' server bridges. */
 @Composable
 fun StatusScreen(
     accounts: List<AccountState>,
@@ -64,6 +66,7 @@ fun StatusScreen(
     wakeGranted: Boolean,
     onAllowWake: () -> Unit,
     onSource: () -> Unit,
+    standby: Set<String> = emptySet(),
 ) {
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     Column(
@@ -80,7 +83,7 @@ fun StatusScreen(
                 StatusRow(Icons.Message, stringResource(R.string.app_name), stringResource(R.string.no_networks))
             }
             for (a in accounts) {
-                StatusRow(Icons.network(a.network), names[a.network] ?: a.network, stateText(a), problem = a.state == AccountState.BAD_CREDENTIALS)
+                StatusRow(Icons.network(a.network), names[a.network] ?: a.network, stateText(a, a.network in standby), problem = a.state == AccountState.BAD_CREDENTIALS)
             }
         }
         Card {
@@ -105,20 +108,25 @@ fun StatusScreen(
 }
 
 @Composable
-private fun stateText(a: AccountState): String {
+private fun stateText(a: AccountState, standby: Boolean): String {
     val base = stringResource(
-        when (a.state) {
-            AccountState.CONNECTING -> R.string.state_connecting
-            AccountState.CONNECTED -> R.string.state_connected
-            AccountState.SLEEPING -> R.string.state_sleeping
-            AccountState.TRANSIENT_DISCONNECT -> R.string.state_transient
-            AccountState.BAD_CREDENTIALS -> R.string.state_bad_credentials
-            AccountState.UNKNOWN_ERROR -> R.string.state_error
-            else -> R.string.state_logged_out
+        when {
+            standby && a.state == AccountState.SLEEPING -> R.string.state_standby
+            else -> stateRes(a.state)
         },
     )
     val who = a.displayName
     return if (who != null && a.state != AccountState.LOGGED_OUT) "$base · $who" else base
+}
+
+private fun stateRes(state: Int): Int = when (state) {
+    AccountState.CONNECTING -> R.string.state_connecting
+    AccountState.CONNECTED -> R.string.state_connected
+    AccountState.SLEEPING -> R.string.state_sleeping
+    AccountState.TRANSIENT_DISCONNECT -> R.string.state_transient
+    AccountState.BAD_CREDENTIALS -> R.string.state_bad_credentials
+    AccountState.UNKNOWN_ERROR -> R.string.state_error
+    else -> R.string.state_logged_out
 }
 
 @Composable

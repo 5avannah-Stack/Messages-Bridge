@@ -5,6 +5,7 @@
     <string name="state_connecting">Připojuji…</string>
     <string name="state_connected">Připojeno</string>
     <string name="state_sleeping">Spí, dokud nepřijde zpráva</string>
+    <string name="state_standby">V záloze, dokud funguje tvůj server</string>
     <string name="state_transient">Spojení se ztratilo, zkouším to znovu</string>
     <string name="state_bad_credentials">Síť tě odhlásila · přihlas se znovu v Messages</string>
     <string name="state_error">Něco se pokazilo</string>
