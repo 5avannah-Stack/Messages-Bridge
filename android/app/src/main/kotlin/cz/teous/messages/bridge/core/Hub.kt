@@ -49,12 +49,18 @@ class Hub(
         @Volatile var holdUntil = 0L
         @Volatile var loginId: String? = null
         @Volatile var wantDisconnect = false
+        /** On standby for Messages' server bridge (setStandby). Kept in the network's folder, so logout clears it. */
+        @Volatile var standby = false
+        /** When the network last connected, for standby's daily connection. */
+        @Volatile var lastUpMs = 0L
 
         fun open() {
             dir.mkdirs()
             store = NetworkStore(context, id, dir)
             connector = factory.create(dir, Sink(this))
             state = account(id, if (connector.isLoggedIn) AccountState.SLEEPING else AccountState.LOGGED_OUT)
+            standby = File(dir, STANDBY_FILE).exists()
+            lastUpMs = File(dir, LAST_UP_FILE).takeIf { it.exists() }?.readText()?.trim()?.toLongOrNull() ?: 0L
         }
     }
 
@@ -136,11 +142,30 @@ class Hub(
 
     // Connecting
 
-    /** Keeps [network], or every network when null, connected for [ms] from now. */
+    /**
+     * Keeps [network], or every network when null, connected for [ms] from now: a notification or catch-up wake. A
+     * network on standby skips it unless it hasn't been connected for [KEEPALIVE_MS], which keeps a linked device from
+     * being unlinked and shows an ended session before Messages needs it.
+     */
     fun wake(network: String?, ms: Long) {
         val targets = if (network == null) slots.values else listOf(slot(network))
-        targets.forEach { hold(it, ms) }
+        targets.filter { !it.standby || now() - it.lastUpMs >= KEEPALIVE_MS }.forEach { hold(it, ms) }
     }
+
+    /**
+     * Puts [network] on standby or takes it off (docs/CONTRACT.md, Standby). Messages does this for its person's server
+     * bridges: while the server's bridge works, this one stays quiet, and it connects when Messages asks.
+     */
+    fun setStandby(network: String, standby: Boolean) {
+        val slot = slot(network)
+        if (slot.standby == standby) return
+        slot.standby = standby
+        val file = File(slot.dir, STANDBY_FILE)
+        if (standby) file.writeText("1") else file.delete()
+        reconcile(slot)
+    }
+
+    fun isStandby(network: String): Boolean = slot(network).standby
 
     fun connect(network: String) = hold(slot(network), HOLD_CONNECT_MS)
 
@@ -153,7 +178,7 @@ class Hub(
     /** Connects or lets go, by what wants the network now. A login in progress runs its own connection. */
     private fun reconcile(slot: Slot) {
         if (slot.loginId != null || !slot.connector.isLoggedIn) return
-        val wanted = listener != null || now() < slot.holdUntil
+        val wanted = (listener != null && !slot.standby) || now() < slot.holdUntil
         val s = slot.state.state
         val up = s == AccountState.CONNECTED || s == AccountState.CONNECTING || s == AccountState.TRANSIENT_DISCONNECT
         when {
@@ -179,6 +204,10 @@ class Hub(
 
     private fun setState(slot: Slot, state: AccountState) {
         slot.state = state
+        if (state.state == AccountState.CONNECTED) {
+            slot.lastUpMs = now()
+            runCatching { File(slot.dir, LAST_UP_FILE).writeText(slot.lastUpMs.toString()) }
+        }
         _accounts.value = slots.values.map { it.state }
         emit(Event.TYPE_ACCOUNT, slot.id, now())
     }
@@ -422,6 +451,10 @@ class Hub(
         private const val PUSH_BATCH = 50
         private const val FLUSH_MS = 30L
         private const val WAKE_GAP_MS = 2_000L
+        /** A network on standby still connects once this long after it last did. */
+        const val KEEPALIVE_MS = 24 * 60 * 60_000L
+        private const val STANDBY_FILE = "standby"
+        private const val LAST_UP_FILE = "last-up"
 
         fun account(network: String, state: Int, from: AccountState? = null, error: String? = null) = AccountState().apply {
             this.network = network

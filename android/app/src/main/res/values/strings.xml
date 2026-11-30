@@ -10,6 +10,7 @@
     <string name="state_connecting">Connecting…</string>
     <string name="state_connected">Connected</string>
     <string name="state_sleeping">Asleep until news arrives</string>
+    <string name="state_standby">Standing by while your server works</string>
     <string name="state_transient">Connection lost, trying again</string>
     <string name="state_bad_credentials">Logged out by the network · log in again from Messages</string>
     <string name="state_error">Something went wrong</string>

@@ -34,6 +34,13 @@ No permanent foreground service. A network connects:
 
 Otherwise it disconnects and shows as asleep. Muted chats wait for the catch-up.
 
+A network Messages put on standby (`setStandby`, docs/CONTRACT.md) stands in for the same account's bridge on the
+person's own server: it ignores Messages' listener, the network app's notifications and the catch-up, and connects only
+for `connect()`, a send or a read receipt, and once 24 hours after it last connected (`Hub.KEEPALIVE_MS`), so WhatsApp
+or Signal never unlinks it and an ended Instagram session shows before it's needed. The flag and the last connection
+time live in the network's folder, so they survive a restart and logout clears them. The status page says "Standing
+by while your server works".
+
 History is fetched ahead of time, while a network is connected, never when the person scrolls (`phone-apps`, Content
 is there when a screen opens): each connection runs one short pass per network, paced, that stops when the bridge
 disconnects and carries on at the next connection. Messages reads it from the bridge's store with `history()`.

@@ -6,4 +6,7 @@ Latest release: 0.1.0 (beta).
   background after the login and at every wake, back to 100 messages in the most recent chats, a page every few
   seconds. WhatsApp asks the person's phone for older messages of the most recent chats, a few requests a connection,
   until each has 100. Signal is unchanged: its linking transfer is all the history it offers.
-- Version 0.1.1.
+- Standby for Messages: when Messages uses the same account through the person's own server, it can put the phone's
+  network on standby. It then connects only when Messages asks, for a send or a read receipt and once a day, and the
+  status page says it's standing by. Contract version 3 (`setStandby`).
+- Version 0.1.2.
