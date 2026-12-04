@@ -1,0 +1,236 @@
+package standby
+
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Synthetic data only: numbers under +1 000, which no real line has.
+const (
+	testSelf  = "1000555"
+	testOther = "1000777"
+	testChat  = "1000777@s.whatsapp.net"
+)
+
+// fakeNet is a network that answers at once. Like signalbridge, it reports state from inside Connect and Disconnect,
+// so a hub that called it under its own lock would deadlock the tests.
+type fakeNet struct {
+	mu         sync.Mutex
+	l          Listener
+	linked     bool
+	connected  bool
+	connectErr error
+	sendErr    error
+	logoutErr  error
+	connects   int
+	sent       []string
+	read       []string
+	loggedOut  bool
+	closed     bool
+}
+
+func (f *fakeNet) event(kind string, payload any) {
+	data, _ := json.Marshal(payload)
+	f.l.OnEvent(kind, string(data))
+}
+
+func (f *fakeNet) LoggedIn() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.linked
+}
+
+func (f *fakeNet) Connected() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.connected
+}
+
+func (f *fakeNet) Account() (string, string) {
+	if !f.LoggedIn() {
+		return "", ""
+	}
+	return testSelf + "@s.whatsapp.net", testSelf
+}
+
+func (f *fakeNet) LoginQR() (string, error) { return "qr-1", nil }
+func (f *fakeNet) CancelLogin()             {}
+
+func (f *fakeNet) Connect() error {
+	f.mu.Lock()
+	f.connects++
+	err := f.connectErr
+	if err == nil {
+		f.connected = true
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	f.event("state", map[string]string{"state": "connected"})
+	return nil
+}
+
+func (f *fakeNet) Disconnect() {
+	f.mu.Lock()
+	was := f.connected
+	f.connected = false
+	f.mu.Unlock()
+	if was {
+		f.event("state", map[string]string{"state": "disconnected"})
+	}
+}
+
+func (f *fakeNet) Logout() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loggedOut = true
+	f.linked = false
+	return f.logoutErr
+}
+
+func (f *fakeNet) SendText(chat, text string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sendErr != nil {
+		return "", f.sendErr
+	}
+	f.sent = append(f.sent, text)
+	return "SENT" + string(rune('A'+len(f.sent)-1)), nil
+}
+
+func (f *fakeNet) MarkRead(m Message) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read = append(f.read, m.ID)
+	return nil
+}
+
+func (f *fakeNet) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	return nil
+}
+
+func (f *fakeNet) connectCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.connects
+}
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+type event struct {
+	Name string
+	Data any
+}
+
+type recorder struct {
+	mu     sync.Mutex
+	events []event
+}
+
+func (r *recorder) emit(name string, data any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, event{name, data})
+}
+
+func (r *recorder) all(name string) []any {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []any
+	for _, e := range r.events {
+		if e.Name == name {
+			out = append(out, e.Data)
+		}
+	}
+	return out
+}
+
+// env is a hub over one fake WhatsApp, in a temporary folder.
+type env struct {
+	t     *testing.T
+	dir   string
+	store *Store
+	hub   *Hub
+	clock *clock
+	rec   *recorder
+	nets  []*fakeNet // every fakeNet opened, the current one last
+	link  bool       // whether the next fakeNet starts linked
+}
+
+func newEnv(t *testing.T, linked bool) *env {
+	t.Helper()
+	e := &env{t: t, dir: t.TempDir(), clock: &clock{t: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}, rec: &recorder{}, link: linked}
+	e.open()
+	return e
+}
+
+func (e *env) open() {
+	e.t.Helper()
+	store, err := OpenStore(filepath.Join(e.dir, "standby.db"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.store = store
+	factory := Factory{ID: "whatsapp", Open: func(dir string, l Listener) (Network, error) {
+		n := &fakeNet{l: l, linked: e.link}
+		e.link = false // a network opened again after a logout starts logged out
+		e.nets = append(e.nets, n)
+		return n, nil
+	}}
+	hub, err := NewHub(e.dir, store, []Factory{factory}, e.rec.emit, e.clock.now)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	hub.sendWait = 5 * time.Second
+	e.hub = hub
+	e.t.Cleanup(func() {
+		hub.Close()
+		store.Close()
+	})
+}
+
+func (e *env) net() *fakeNet { return e.nets[len(e.nets)-1] }
+
+func (e *env) state() string { return e.hub.Accounts()[0].State }
+
+// waitFor polls until ok holds or a second passes.
+func (e *env) waitFor(what string, ok func() bool) {
+	e.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			e.t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (e *env) waitState(state string) {
+	e.t.Helper()
+	e.waitFor("state "+state, func() bool { return e.state() == state })
+}
+
+var errOffline = errors.New("dial: no network")

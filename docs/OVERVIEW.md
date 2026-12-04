@@ -138,6 +138,24 @@ encrypted: Meta removed the opt-in encryption on 8 May 2026, so the chats show a
   (Instagram's calls each want a different one) and how far its history has been read (`bridge_backfill`) in
   `instagram.db`, in the network's folder.
 
+## Desktop
+
+`messages-standby` (`networks/cmd/messages-standby`) is the bridge on a computer: WhatsApp and Signal as linked
+devices that ConTacts desktop starts beside itself and speaks to over standard input and output, one JSON object per
+line (`DESKTOP.md`). Instagram stays on the phone. It is the same Go networks with a thin Go port of the hub around
+them (`networks/standby`):
+
+- **Store:** `standby.db` (modernc's SQLite) holds every network's chats, messages and sends and each network's
+  standby flag and last connection, filled from the networks' events the way `Hub` and `NetworkStore` fill
+  `bridge.db`. Each network keeps its keys in its own subfolder (`whatsapp/`, `signal/`), and a logout wipes the
+  subfolder and the network's rows.
+- **Logging in:** QR only, scanned with WhatsApp or Signal on the phone.
+- **Staying connected:** a network off standby stays connected while the helper runs; on standby it connects only for
+  `connect`, a send or a read receipt, and once 24 hours after it last connected, and lets go 2 minutes after the last
+  request.
+- **Build:** natively on each computer, since libsignal links through cgo. On Windows that is libsignal for
+  `x86_64-pc-windows-gnullvm` and a static link with llvm-mingw (`DESKTOP.md`, Building).
+
 ## Licences
 
 The app is AGPL-3.0-only; `android/contract` is MIT so Messages can copy it. Every Go module linked into the app:

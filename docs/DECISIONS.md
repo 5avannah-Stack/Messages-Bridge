@@ -44,4 +44,9 @@
   reactions yet, and adding them is a change in Messages too. The release APK grows from 16.3 to 20.8 MB.
 - Signal links only by a QR code scanned with Signal on another phone (`OVERVIEW.md`, Signal), so the bridge's Signal
   serves accounts whose main phone isn't the one running Messages.
+- **The desktop helper** (Messages DECISIONS 57; `DESKTOP.md`). `messages-standby` lets ConTacts desktop stand in for
+  T's server bridges on a computer: WhatsApp and Signal only (Instagram stays on the phone, since each extra session
+  raises the chance Meta challenges the account), logging in by QR code, and a line protocol over standard input and
+  output, so ConTacts stays closed source and the helper is its own AGPL program from this repo. On Windows it is built
+  with llvm-mingw against libsignal's `x86_64-pc-windows-gnullvm` build, since Go's cgo can't link MSVC libraries.
 - Staying connected (from the WhatsApp spike): wake on the network's own notification, a half-hourly catch-up, and connected while Messages is on screen; no permanent foreground service.

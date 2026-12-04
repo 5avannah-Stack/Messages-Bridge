@@ -18,8 +18,8 @@ through a small bound service (`docs/CONTRACT.md`). Only interface definitions c
 |---|---|
 | `android/contract` | The contract: AIDL interfaces, parcelables and constants. Messages copies this module. |
 | `android/app` | The bridge app: the service, per-network storage, the wake strategy and the status page. |
-| `networks` | The Go module bound into the app with gomobile: `whatsapp` on whatsmeow, `signalbridge` on mautrix-signal's signalmeow, `instagram` on mautrix-meta's instameow, and `libsignal.sh`, which builds Signal's Rust library. |
-| `docs` | `CONTRACT.md`, `OVERVIEW.md`, `DECISIONS.md`, `CFLS.md`. |
+| `networks` | The Go module bound into the app with gomobile: `whatsapp` on whatsmeow, `signalbridge` on mautrix-signal's signalmeow, `instagram` on mautrix-meta's instameow, and `libsignal.sh`, which builds Signal's Rust library. `standby` and `cmd/messages-standby` are the desktop helper (`docs/DESKTOP.md`). |
+| `docs` | `CONTRACT.md`, `OVERVIEW.md`, `DECISIONS.md`, `CFLS.md`, `DESKTOP.md`. |
 
 ## Building
 
@@ -30,6 +30,9 @@ and the Go module itself.
 cd networks && ./libsignal.sh host && go test ./...
 cd android && ./gradlew testDebugUnitTest assembleDebug
 ```
+
+The desktop helper, `messages-standby`, builds from `networks` with `go build ./cmd/messages-standby` after
+`./libsignal.sh host`; Windows needs llvm-mingw and a static link (`docs/DESKTOP.md`, Building).
 
 ## Licence
 
