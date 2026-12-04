@@ -10,3 +10,6 @@ Latest release: 0.1.0 (beta).
   network on standby. It then connects only when Messages asks, for a send or a read receipt and once a day, and the
   status page says it's standing by. Contract version 3 (`setStandby`).
 - Version 0.1.2.
+- New: Messages Standby for computers (0.2.0, beta). A small helper program that ConTacts desktop runs, so a Windows
+  or Mac computer can stand in for WhatsApp and Signal when T's server can't be reached. It links as its own device by
+  QR code, keeps chats and history on the computer and connects only when needed while on standby.
