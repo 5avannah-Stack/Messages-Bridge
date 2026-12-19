@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The TStore icon's tile, behind the launcher icon's foreground (phone-apps scripts/tstore-launcher.mjs). -->
+    <color name="ic_launcher_tile">#0B0B0B</color>
+</resources>
