@@ -9,12 +9,14 @@ import cz.teous.messages.bridge.contract.Event
 import cz.teous.messages.bridge.contract.IBridgeListener
 import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
+import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.contract.SendResult
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -191,6 +193,56 @@ class HubTest {
         hub.markRead(FakeConnector.ID, CHAT, "a")
         assertEquals(0, hub.chats(FakeConnector.ID, 0, 10).single().unread)
         waitFor("receipt") { fake.calls.contains("markRead a") }
+    }
+
+    private fun reaction(emoji: String, timeMs: Long, who: String = CHAT) = Reaction().apply { senderId = who; this.emoji = emoji; this.timeMs = timeMs }
+
+    private fun shown(hub: Hub, id: String) = hub.message(FakeConnector.ID, CHAT, id)?.reactions.orEmpty().map { it.emoji to it.fromMe }
+
+    @Test
+    fun reactionsShowOnTheirMessageAndTellMessages() {
+        val hub = hub()
+        // One can come before its message: it waits, and no event names a message that isn't there.
+        fake.sink.reaction(CHAT, "a", reaction("👍", 5))
+        assertTrue(hub.events(0, 100).none { it.type == Event.TYPE_REACTION })
+        fake.sink.message(message("a", 1_000))
+        assertEquals(listOf("👍" to false), shown(hub, "a"))
+        hub.ack(hub.events(0, 100).last().seq)
+
+        // A new one replaces the person's old one; the same again, or an older one from history, changes nothing.
+        fake.sink.reaction(CHAT, "a", reaction("❤️", 10))
+        fake.sink.reaction(CHAT, "a", reaction("❤️", 11))
+        fake.sink.message(message("a", 1_000, history = true).apply { reactions = arrayOf(reaction("👍", 5)) })
+        assertEquals(listOf("❤️"), hub.events(0, 100).single { it.type == Event.TYPE_REACTION }.message?.reactions?.map { it.emoji })
+        fake.sink.reaction(CHAT, "a", reaction("", 12))
+        assertTrue(shown(hub, "a").isEmpty())
+    }
+
+    @Test
+    fun reactingGivesReplacesAndTakesBack() {
+        val hub = hub()
+        fake.sink.message(message("a", 1_000))
+        hub.react(FakeConnector.ID, CHAT, "a", null)   // nothing to take back
+        hub.react(FakeConnector.ID, CHAT, "a", "👍")
+        assertEquals(listOf("👍" to true), shown(hub, "a"))
+        hub.react(FakeConnector.ID, CHAT, "a", "❤️")
+        hub.react(FakeConnector.ID, CHAT, "a", null)
+        assertTrue(shown(hub, "a").isEmpty())
+        assertEquals(listOf("react a 👍", "react a ❤️", "unreact a ❤️"), fake.calls.filter { "react" in it })
+
+        // One the network refuses is said so, and isn't kept.
+        fake.failSend = true
+        assertThrows(IllegalStateException::class.java) { hub.react(FakeConnector.ID, CHAT, "a", "👍") }
+        assertTrue(shown(hub, "a").isEmpty())
+    }
+
+    @Test
+    fun aReplyCarriesTheMessageItAnswers() {
+        val hub = hub()
+        fake.sink.message(message("a", 1_000))
+        hub.send(SendRequest().apply { network = FakeConnector.ID; chatId = CHAT; localId = "local-1"; text = "hi"; kind = Message.KIND_TEXT; replyToId = "a" })
+        waitFor("sent") { fake.sent.isNotEmpty() }
+        assertEquals("synthetic a", fake.sent.single().first.replyTo?.text)
     }
 
     @Test

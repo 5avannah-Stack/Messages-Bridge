@@ -244,14 +244,43 @@ func (b *Bridge) CancelLogin() {
 	}
 }
 
-// SendText sends a text to a chat (a JID, or bare international digits for a person) and returns its message ID.
-func (b *Bridge) SendText(chat string, text string) (string, error) {
-	return b.send(chat, &waE2E.Message{Conversation: proto.String(text)})
+// Quote is the message a reply answers: its ID, its sender's JID (empty for the person's own) and its text.
+type Quote struct{ ID, Sender, Text string }
+
+// SendText sends a text to a chat (a JID, or bare international digits for a person) and returns its message ID. quote
+// may be nil.
+func (b *Bridge) SendText(chat string, text string, quote *Quote) (string, error) {
+	msg := &waE2E.Message{Conversation: proto.String(text)}
+	if quote != nil {
+		// Only the extended text carries what it answers.
+		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text)}}
+	}
+	return b.send(chat, msg, quote)
+}
+
+// React gives a message the person's reaction; an empty emoji takes it back. sender is the message's own sender, empty
+// for the person's own message.
+func (b *Bridge) React(chat, sender, messageID, emoji string) error {
+	chatJID, err := parseChat(chat)
+	if err != nil {
+		return err
+	}
+	senderJID := types.EmptyJID
+	if sender != "" {
+		if senderJID, err = parseChat(sender); err != nil {
+			return err
+		}
+	}
+	if !b.IsPaired() {
+		return ErrNotPaired
+	}
+	_, err = b.send(chat, b.cli.BuildReaction(chatJID, senderJID, messageID, emoji), nil)
+	return err
 }
 
 // SendMedia uploads the file at path and sends it. kind is "image", "video", "audio", "voice" or "file"; caption may
-// be empty. It returns the message ID.
-func (b *Bridge) SendMedia(chat, path, kind, mime, caption, fileName string, seconds int64) (string, error) {
+// be empty and quote nil. It returns the message ID.
+func (b *Bridge) SendMedia(chat, path, kind, mime, caption, fileName string, seconds int64, quote *Quote) (string, error) {
 	mediaType, err := mediaTypeOf(kind)
 	if err != nil {
 		return "", err
@@ -272,16 +301,29 @@ func (b *Bridge) SendMedia(chat, path, kind, mime, caption, fileName string, sec
 	if err != nil {
 		return "", fmt.Errorf("upload: %w", err)
 	}
-	return b.send(chat, mediaMessage(kind, mime, caption, fileName, uint32(seconds), up))
+	return b.send(chat, mediaMessage(kind, mime, caption, fileName, uint32(seconds), up), quote)
 }
 
-func (b *Bridge) send(chat string, msg *waE2E.Message) (string, error) {
+func (b *Bridge) send(chat string, msg *waE2E.Message, quote *Quote) (string, error) {
 	jid, err := parseChat(chat)
 	if err != nil {
 		return "", err
 	}
 	if !b.IsPaired() {
 		return "", ErrNotPaired
+	}
+	if quote != nil {
+		sender := b.cli.Store.GetJID().ToNonAD()
+		if quote.Sender != "" {
+			if sender, err = parseChat(quote.Sender); err != nil {
+				return "", err
+			}
+		}
+		answer(msg, &waE2E.ContextInfo{
+			StanzaID:      proto.String(quote.ID),
+			Participant:   proto.String(sender.ToNonAD().String()),
+			QuotedMessage: &waE2E.Message{Conversation: proto.String(quote.Text)},
+		})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

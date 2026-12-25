@@ -12,6 +12,7 @@ import cz.teous.messages.bridge.core.ConnectorSink
 import cz.teous.messages.bridge.core.GoEvents
 import cz.teous.messages.bridge.core.Outgoing
 import cz.teous.messages.bridge.go.whatsapp.Bridge
+import cz.teous.messages.bridge.go.whatsapp.Quote
 import cz.teous.messages.bridge.go.whatsapp.Whatsapp
 import org.json.JSONObject
 import java.io.File
@@ -32,7 +33,8 @@ class WhatsAppConnector(private val dir: File, private val sink: ConnectorSink) 
             LoginFlow().apply { id = FLOW_PHONE; name = "Phone number"; description = "A code to type into WhatsApp on your phone" },
             LoginFlow().apply { id = FLOW_QR; name = "QR code"; description = "Scan with WhatsApp on your phone" },
         )
-        capabilities = NetworkInfo.CAP_MEDIA or NetworkInfo.CAP_READ_RECEIPTS or NetworkInfo.CAP_END_TO_END or NetworkInfo.CAP_GROUPS
+        capabilities = NetworkInfo.CAP_MEDIA or NetworkInfo.CAP_READ_RECEIPTS or NetworkInfo.CAP_END_TO_END or NetworkInfo.CAP_GROUPS or
+            NetworkInfo.CAP_REACTIONS or NetworkInfo.CAP_REPLIES
         maxMediaBytes = 100L * 1024 * 1024
     }
 
@@ -91,11 +93,19 @@ class WhatsAppConnector(private val dir: File, private val sink: ConnectorSink) 
 
     override fun send(chatId: String, out: Outgoing): String {
         val file = out.file
+        // WhatsApp's replies carry the text they answer.
+        val quote = out.replyTo?.let { to ->
+            Quote().apply {
+                id = to.id
+                sender = if (to.fromMe) "" else to.senderId ?: chatId
+                text = to.text ?: ""
+            }
+        }
         val id = if (file == null) {
-            go.sendText(chatId, out.text ?: "")
+            go.sendText(chatId, out.text ?: "", quote)
         } else {
             val kind = GoEvents.mediaKind(out.kind) ?: throw UnsupportedOperationException("WhatsApp can't send this kind")
-            go.sendMedia(chatId, file.path, kind, out.mime ?: "application/octet-stream", out.text ?: "", out.fileName ?: "", out.durationS.toLong())
+            go.sendMedia(chatId, file.path, kind, out.mime ?: "application/octet-stream", out.text ?: "", out.fileName ?: "", out.durationS.toLong(), quote)
         }
         // WhatsApp doesn't echo what this device sent, so the sent message goes into history from here.
         sink.message(Message().apply {
@@ -112,6 +122,7 @@ class WhatsAppConnector(private val dir: File, private val sink: ConnectorSink) 
             size = file?.length() ?: 0
             durationS = out.durationS
             mediaState = if (file == null) Message.MEDIA_NONE else Message.MEDIA_PENDING
+            replyToId = quote?.id
             localId = out.localId
         })
         if (file != null) {
@@ -121,6 +132,9 @@ class WhatsAppConnector(private val dir: File, private val sink: ConnectorSink) 
         }
         return id
     }
+
+    override fun react(chatId: String, message: Message, emoji: String, remove: Boolean) =
+        go.react(chatId, if (message.fromMe) "" else message.senderId ?: chatId, message.id, if (remove) "" else emoji)
 
     override fun markRead(chatId: String, message: Message) {
         if (message.fromMe) return
@@ -140,6 +154,7 @@ class WhatsAppConnector(private val dir: File, private val sink: ConnectorSink) 
             "qr_done" -> failLogin(json.optString("result"))
             "chat" -> sink.chat(WhatsAppEvents.chat(json))
             "message" -> sink.message(WhatsAppEvents.message(json))
+            "reaction" -> sink.reaction(json.getString("chat"), json.getString("id"), GoEvents.reaction(json))
             "media" -> sink.media(json.getString("chat"), json.getString("id"), (json.opt("path") as? String)?.let(::File))
             "read" -> sink.readElsewhere(json.getString("chat"), json.getString("id"))
         }

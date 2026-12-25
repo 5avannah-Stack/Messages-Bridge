@@ -10,7 +10,10 @@ Latest release: 0.1.0 (beta).
   network on standby. It then connects only when Messages asks, for a send or a read receipt and once a day, and the
   status page says it's standing by. Contract version 3 (`setStandby`).
 - The home-screen icon is the Bridge's TStore icon (`art/icon.svg`): the bubble at its TStore size on the dark tile, also as the themed icon, instead of the larger bubble drawn for the launcher.
-- Version 0.1.2.
+- Replies and reactions work in Messages on all three networks: reacting, replacing and taking back a reaction, other
+  people's reactions, and replies that show what they answer, on WhatsApp too. Contract version 4 (`react`,
+  `message`, `Message.reactions`). Needs Messages 0.6.7.
+- Version 0.1.3.
 - New: Messages Standby for computers (0.2.0, beta). A small helper program that ConTacts desktop runs, so a Windows
   or Mac computer can stand in for WhatsApp and Signal when T's server can't be reached. It links as its own device by
   QR code, keeps chats and history on the computer and connects only when needed while on standby.

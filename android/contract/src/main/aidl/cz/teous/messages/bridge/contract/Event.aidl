@@ -21,6 +21,7 @@ parcelable Event {
     const int TYPE_SEND = 5;      // send: how a send() ended
     const int TYPE_READ = 6;      // chatId, messageId: read up to there on another device
     const int TYPE_LOGIN = 7;     // login: a login's next step
+    const int TYPE_REACTION = 8;  // message: its reactions changed (version 4)
 
     long seq;
     int type;

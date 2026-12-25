@@ -16,6 +16,7 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/events"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
+	"go.mau.fi/util/variationselector"
 )
 
 // The events Kotlin reads (SignalConnector.kt, through GoEvents.kt), by kind. Chats and messages have the same shape
@@ -29,6 +30,7 @@ import (
 //	message message
 //	media   media                   a message's media is saved, or failed
 //	read    {chat, id}              read up to id on another of the person's devices
+//	reaction reaction               someone reacted to a message, or took it back
 //
 // A person's chat id is their ACI (a UUID), a group's its 44-character base64 identifier. A message id is
 // "<sender ACI>|<sent timestamp>", Signal's own way to name a message, with "|<n>" for the second and later
@@ -81,6 +83,20 @@ type message struct {
 	Media       bool   `json:"media"`
 	History     bool   `json:"history"`
 	ReplyTo     string `json:"replyTo,omitempty"`
+	// What people had given it already, for a message from history.
+	Reactions []reaction `json:"reactions,omitempty"`
+}
+
+// reaction is one person's reaction to the message ID, their only one: a new one replaces it, and an empty Emoji means
+// they took it back.
+type reaction struct {
+	Chat      string `json:"chat,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Sender    string `json:"sender,omitempty"`
+	PushName  string `json:"pushName,omitempty"`
+	FromMe    bool   `json:"fromMe"`
+	Emoji     string `json:"emoji,omitempty"`
+	Timestamp int64  `json:"timestamp,omitempty"`
 }
 
 type media struct {
@@ -135,13 +151,24 @@ func (b *Bridge) handle(evt events.SignalEvent) bool {
 	return true
 }
 
-// onMessage reports one Signal message. Reactions, edits, deletes, calls and group changes aren't in this version;
+// onMessage reports one Signal message or reaction. Edits, deletes, calls and group changes aren't in this version;
 // a group change still refreshes the group's name.
 func (b *Bridge) onMessage(cli *signalmeow.Client, info events.MessageInfo, dm *signalpb.DataMessage) {
 	ctx := context.Background()
 	fromMe := info.Sender == cli.Store.ACI
 	ts := dm.GetTimestamp()
 	group := dm.GetGroupV2() != nil
+	if dm.Reaction != nil {
+		if r, ok := reactionOf(info.Sender, info.ChatID, dm); ok {
+			if r.FromMe = fromMe; !fromMe {
+				if c, err := contact(ctx, cli, info.Sender); err == nil && c != nil {
+					r.PushName = nameOf(c)
+				}
+			}
+			b.emit("reaction", r)
+		}
+		return
+	}
 	msgs := describe(info.Sender, info.ChatID, dm)
 	if len(msgs) == 0 {
 		if group && len(dm.GetGroupV2().GetGroupChange()) > 0 {
@@ -172,6 +199,21 @@ func (b *Bridge) onMessage(cli *signalmeow.Client, info events.MessageInfo, dm *
 			go b.fetchMedia(m, att)
 		}
 	}
+}
+
+// reactionOf reads a reaction, which names its message by author and time. A message of several attachments is named by
+// its first, which carries the id without an index.
+func reactionOf(sender uuid.UUID, chatID string, dm *signalpb.DataMessage) (reaction, bool) {
+	x := dm.GetReaction()
+	author, err := signalmeow.ParseStringOrBinaryUUID(x.GetTargetAuthorAci(), x.GetTargetAuthorAciBinary())
+	if err != nil {
+		return reaction{}, false
+	}
+	r := reaction{Chat: chatID, ID: messageID(author, x.GetTargetSentTimestamp()), Sender: sender.String(), Timestamp: int64(dm.GetTimestamp())}
+	if !x.GetRemove() {
+		r.Emoji = variationselector.FullyQualify(x.GetEmoji())
+	}
+	return r, true
 }
 
 // describe reads a Signal message into the app's messages: one per attachment, the text with the first, or one with

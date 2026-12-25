@@ -9,6 +9,7 @@ import cz.teous.messages.bridge.contract.Event;
 import cz.teous.messages.bridge.contract.HistoryPage;
 import cz.teous.messages.bridge.contract.IBridgeListener;
 import cz.teous.messages.bridge.contract.LoginStep;
+import cz.teous.messages.bridge.contract.Message;
 import cz.teous.messages.bridge.contract.NetworkInfo;
 import cz.teous.messages.bridge.contract.SendRequest;
 
@@ -19,7 +20,7 @@ import cz.teous.messages.bridge.contract.SendRequest;
  * network that can't do it UnsupportedOperationException. Calls may block on the network: never on the main thread.
  */
 interface IBridge {
-    const int VERSION = 3;
+    const int VERSION = 4;
 
     BridgeInfo info();
     NetworkInfo[] networks();
@@ -59,4 +60,12 @@ interface IBridge {
      * restarts until logout.
      */
     void setStandby(String network, boolean standby);
+
+    /**
+     * Version 4. Gives a message the person's reaction in place of the one they gave before; a null emoji takes it back.
+     * Returns once the network has it, and throws IllegalStateException when it doesn't take it.
+     */
+    void react(String network, String chatId, String messageId, @nullable String emoji);
+    /** Version 4. One message, such as the one a reply answers; null when this phone doesn't have it. */
+    @nullable Message message(String network, String chatId, String messageId);
 }

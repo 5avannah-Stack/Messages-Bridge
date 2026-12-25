@@ -52,3 +52,19 @@ func mediaMessage(kind, mime, caption, fileName string, seconds uint32, up whats
 		MediaKey: up.MediaKey, FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256, FileLength: proto.Uint64(up.FileLength),
 	}}
 }
+
+// answer makes a text or a media message a reply, by the context its kind carries.
+func answer(msg *waE2E.Message, to *waE2E.ContextInfo) {
+	switch {
+	case msg.ExtendedTextMessage != nil:
+		msg.ExtendedTextMessage.ContextInfo = to
+	case msg.ImageMessage != nil:
+		msg.ImageMessage.ContextInfo = to
+	case msg.VideoMessage != nil:
+		msg.VideoMessage.ContextInfo = to
+	case msg.AudioMessage != nil:
+		msg.AudioMessage.ContextInfo = to
+	case msg.DocumentMessage != nil:
+		msg.DocumentMessage.ContextInfo = to
+	}
+}

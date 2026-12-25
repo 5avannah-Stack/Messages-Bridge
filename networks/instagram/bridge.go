@@ -76,6 +76,7 @@ type client interface {
 	PaginateMessages(ctx context.Context, req *slidetypes.PaginateMessagesRequest) (*slidetypes.PaginateMessagesResponse, error)
 	SendMessage(ctx context.Context, req *slidetypes.SendTextRequest) (*slidetypes.SendTextResponse, error)
 	SendMedia(ctx context.Context, req *slidetypes.SendMediaRequest) (*slidetypes.SendMediaResponse, error)
+	SendReaction(ctx context.Context, req *slidetypes.CreateReactionRequest) (*slidetypes.SendReactionResponse, error)
 	MarkRead(ctx context.Context, req *slidetypes.MarkReadRequest) (*slidetypes.MarkReadResponse, error)
 	MarkReadValidation(ctx context.Context, req *slidetypes.MarkReadRequest) (*slidetypes.MarkReadValidationResponse, error)
 }
@@ -297,6 +298,11 @@ func (b *Bridge) createTables() error {
 			count    INTEGER NOT NULL DEFAULT 0, -- messages read from history pages
 			cursor   TEXT NOT NULL DEFAULT '',   -- where the next older page starts
 			more     INTEGER NOT NULL DEFAULT 1  -- older pages are left
+		);
+		CREATE TABLE IF NOT EXISTS bridge_reaction ( -- taking a reaction back may name only its own id
+			log_id TEXT PRIMARY KEY,
+			msg    TEXT NOT NULL,
+			sender INTEGER NOT NULL
 		);`)
 	if err != nil {
 		return fmt.Errorf("bridge tables: %w", err)

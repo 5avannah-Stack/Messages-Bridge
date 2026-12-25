@@ -3,7 +3,7 @@
 Messages binds to the bridge's service and does everything through one AIDL interface, `IBridge`, and one callback,
 `IBridgeListener`. Both live in `android/contract`, with the parcelables they pass and `BridgeContract.kt`'s names and
 keys. That module is MIT-licensed and holds only interface definitions and constants, so Messages copies it unchanged
-and stays free of the bridge's GPL code. Contract version: **2**.
+and stays free of the bridge's GPL code. Contract version: **4**.
 
 It is network-agnostic and modelled loosely on mautrix bridgev2's provisioning API: networks offer login flows, a login
 walks through steps, and each network's account has a bridge state. WhatsApp, Signal and Instagram all fit it; a network
@@ -59,6 +59,8 @@ Calls block and may wait on the network, so Messages makes them off the main thr
 | `events(afterSeq, limit)` | Stored events after `afterSeq`, oldest first. |
 | `ack(seq)` | Drops events up to and including `seq`. |
 | `setStandby(network, standby)` | Version 3. Puts a network on standby for Messages' server bridge, or takes it off (Staying connected). |
+| `react(network, chatId, messageId, emoji)` | Version 4. Gives a message the person's reaction, replacing the one before; `null` takes it back. Returns once the network has it, and throws `IllegalStateException` when it doesn't. |
+| `message(network, chatId, messageId)` | Version 4. One message, such as the one a reply answers, or `null`. |
 
 ### Login
 
@@ -106,6 +108,7 @@ whose data is gone (after a logout) is skipped. `seq` can therefore jump.
 | `TYPE_MEDIA` | `message` | A message's `mediaState` changed. |
 | `TYPE_SEND` | `send` | A `send` ended. |
 | `TYPE_READ` | `chatId`, `messageId` | The chat was read up to there on another device. |
+| `TYPE_REACTION` | `message` | Version 4. The message's `reactions` changed: given, replaced or taken back, by anyone. |
 | `TYPE_LOGIN` | `login` | A login's next step. Pushed to the listener only, with `seq` 0, and never stored, since a stale login step means nothing. |
 
 Delivery:
@@ -125,7 +128,7 @@ Messages should unbind when it leaves the screen and its work is done, or the br
 
 A network on standby (`setStandby`, kept across restarts until logout) stands in for the person's bridge on their own
 server, which Messages uses while it works. It ignores the listener, the network app's notifications and the catch-up,
-and connects only for `connect()`, a send or a read receipt, and once 24 hours after it last connected, so a linked
+and connects only for `connect()`, a send, a reaction or a read receipt, and once 24 hours after it last connected, so a linked
 device isn't unlinked and an ended session shows before Messages needs it. The status page says it's standing by.
 
 ## Changing the contract
@@ -137,5 +140,7 @@ device isn't unlinked and an ended session shows before Messages needs it. The s
 - **Never** reorder, remove or retype a method or a field, or reuse a constant's value.
 - **Breaking** changes get a new interface (`IBridge2`) and bind action beside the old ones, kept until every Messages in
   TStore uses the new one. `minClientVersion` lets the bridge send an old Messages to update.
-- Version 2 added `LoginStep.waitForUrl`. Version 3 added `setStandby`.
+- Version 2 added `LoginStep.waitForUrl`. Version 3 added `setStandby`. Version 4 added
+  reactions (`Message.reactions`, `react`, `TYPE_REACTION`, `CAP_REACTIONS`), `message` and `CAP_REPLIES`, which says a
+  network's sends take `replyToId`; before it, WhatsApp ignored one.
 - A change lands in this repo and in Messages' copy (`android/app/src/main/aidl` and the Kotlin file) on the same day.

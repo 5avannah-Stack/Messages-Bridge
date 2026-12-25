@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import cz.teous.messages.bridge.contract.Chat
 import cz.teous.messages.bridge.contract.HistoryPage
 import cz.teous.messages.bridge.contract.Message
+import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendResult
 import java.io.File
 
@@ -16,7 +17,7 @@ import java.io.File
  * connector's own state and the media. Logging out deletes the whole folder.
  */
 class NetworkStore(context: Context, val network: String, val dir: File) :
-    SQLiteOpenHelper(context, File(dir, "bridge.db").path, null, 1) {
+    SQLiteOpenHelper(context, File(dir, "bridge.db").path, null, 2) {
 
     val mediaDir = File(dir, "media").apply { mkdirs() }
     val outboxDir = File(dir, "outbox").apply { mkdirs() }
@@ -46,9 +47,22 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
                 local_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, state INTEGER NOT NULL, message_id TEXT,
                 error TEXT, time_ms INTEGER NOT NULL)""",
         )
+        createReactions(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createReactions(db)
+    }
+
+    /**
+     * One row per person and message; `who` is empty for the person's own. One taken back stays as an empty emoji, so an
+     * older copy from history can't bring it back.
+     */
+    private fun createReactions(db: SQLiteDatabase) = db.execSQL(
+        """CREATE TABLE reaction (
+            chat_id TEXT NOT NULL, message_id TEXT NOT NULL, who TEXT NOT NULL, name TEXT, emoji TEXT NOT NULL,
+            time_ms INTEGER NOT NULL, PRIMARY KEY (chat_id, message_id, who))""",
+    )
 
     companion object {
         /** A send's state before SendResult's SENT or FAILED. */
@@ -127,6 +141,38 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
             db.endTransaction()
         }
     }
+
+    /**
+     * Stores [r] in place of that person's reaction before it, unless that one is newer. The message may still be on its
+     * way. Returns whether anything changed.
+     */
+    fun putReaction(chatId: String, messageId: String, r: Reaction): Boolean {
+        val who = if (r.fromMe) "" else r.senderId ?: return false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val before = db.rawQuery("SELECT emoji, time_ms FROM reaction WHERE chat_id = ? AND message_id = ? AND who = ?", arrayOf(chatId, messageId, who))
+                .use { if (it.moveToFirst()) it.getString(0) to it.getLong(1) else null }
+            if (before != null && before.second > r.timeMs) return false
+            val v = ContentValues().apply {
+                put("chat_id", chatId)
+                put("message_id", messageId)
+                put("who", who)
+                put("name", r.senderName)
+                put("emoji", r.emoji)
+                put("time_ms", r.timeMs)
+            }
+            db.insertWithOnConflict("reaction", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+            return before?.first.orEmpty() != r.emoji
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun reactions(chatId: String, messageId: String): Array<Reaction>? =
+        readableDatabase.rawQuery("SELECT * FROM reaction WHERE chat_id = ? AND message_id = ? AND emoji <> '' ORDER BY time_ms, who", arrayOf(chatId, messageId))
+            .use { c -> buildList { while (c.moveToNext()) add(c.reaction()) } }.ifEmpty { null }?.toTypedArray()
 
     fun message(chatId: String, id: String): Message? =
         readableDatabase.rawQuery("SELECT * FROM message WHERE chat_id = ? AND id = ?", arrayOf(chatId, id))
@@ -226,6 +272,15 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         it.history = int("history") == 1
         it.replyToId = str("reply_to")
         it.localId = str("local_id")
+        it.reactions = reactions(it.chatId, it.id)
+    }
+
+    private fun Cursor.reaction() = Reaction().also {
+        it.senderId = req("who").ifEmpty { null }
+        it.fromMe = it.senderId == null
+        it.senderName = str("name")
+        it.emoji = req("emoji")
+        it.timeMs = long("time_ms")
     }
 
     private fun Cursor.sendResult() = SendResult().also {

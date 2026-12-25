@@ -12,13 +12,16 @@ import cz.teous.messages.bridge.contract.IBridgeListener
 import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
+import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.contract.SendResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
+import java.util.concurrent.FutureTask
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
@@ -219,6 +222,8 @@ class Hub(
     fun history(network: String, chatId: String, beforeMs: Long, beforeId: String?, limit: Int): HistoryPage =
         slot(network).store.history(chatId, beforeMs, beforeId, limit.coerceIn(1, MAX_PAGE))
 
+    fun message(network: String, chatId: String, messageId: String): Message? = slot(network).store.message(chatId, messageId)
+
     fun openMedia(network: String, chatId: String, messageId: String): ParcelFileDescriptor {
         val file = slot(network).store.mediaFile(chatId, messageId) ?: throw IllegalStateException("media not ready")
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -253,7 +258,7 @@ class Hub(
             state = NetworkStore.QUEUED
             timeMs = now()
         })
-        val out = Outgoing(localId, request.text, request.kind, file, request.mime, request.fileName, request.durationS, request.replyToId)
+        val out = Outgoing(localId, request.text, request.kind, file, request.mime, request.fileName, request.durationS, request.replyToId, request.replyToId?.let { slot.store.message(request.chatId, it) })
         hold(slot, HOLD_CONNECT_MS)
         work.execute {
             try {
@@ -279,6 +284,32 @@ class Hub(
             timeMs = now()
         })
         emit(Event.TYPE_SEND, slot.id, now(), chatId, localId)
+    }
+
+    /** Waits for the network, so Messages knows whether the reaction it already shows is there. */
+    fun react(network: String, chatId: String, messageId: String, emoji: String?) {
+        val slot = slot(network)
+        check(slot.connector.isLoggedIn) { "not logged in" }
+        if (slot.connector.info.capabilities and NetworkInfo.CAP_REACTIONS == 0) throw UnsupportedOperationException("$network has no reactions")
+        val message = slot.store.message(chatId, messageId) ?: throw IllegalArgumentException("unknown message")
+        val given = emoji.orEmpty()
+        // Taking one back names it, as Signal and Instagram want.
+        val named = given.ifEmpty { message.reactions?.firstOrNull { it.fromMe }?.emoji ?: return }
+        hold(slot, HOLD_CONNECT_MS)
+        val task = FutureTask { slot.connector.react(chatId, message, named, remove = given.isEmpty()) }
+        work.execute(task)
+        try {
+            task.get()
+        } catch (e: ExecutionException) {
+            val cause = e.cause ?: e
+            Log.w(TAG, "$network: reaction failed (${cause.javaClass.simpleName})")
+            throw IllegalStateException(cause.message ?: cause.javaClass.simpleName)
+        }
+        reacted(slot, chatId, messageId, Reaction().apply { fromMe = true; this.emoji = given; timeMs = now() })
+    }
+
+    private fun reacted(slot: Slot, chatId: String, messageId: String, reaction: Reaction) {
+        if (slot.store.putReaction(chatId, messageId, reaction)) emit(Event.TYPE_REACTION, slot.id, now(), chatId, messageId)
     }
 
     fun markRead(network: String, chatId: String, messageId: String) {
@@ -328,7 +359,7 @@ class Hub(
         when (row.type) {
             Event.TYPE_ACCOUNT -> event.account = slot.state
             Event.TYPE_CHAT -> event.chat = row.chatId?.let(slot.store::chat) ?: return null
-            Event.TYPE_MESSAGE, Event.TYPE_MEDIA -> event.message = slot.store.message(row.chatId ?: return null, row.messageId ?: return null) ?: return null
+            Event.TYPE_MESSAGE, Event.TYPE_MEDIA, Event.TYPE_REACTION -> event.message = slot.store.message(row.chatId ?: return null, row.messageId ?: return null) ?: return null
             Event.TYPE_SEND -> event.send = slot.store.send(row.messageId ?: return null) ?: return null
             Event.TYPE_READ -> {
                 event.chatId = row.chatId
@@ -413,9 +444,18 @@ class Hub(
 
         override fun message(message: Message) {
             message.network = slot.id
-            if (slot.store.putMessage(message)) {
-                emit(Event.TYPE_MESSAGE, slot.id, now(), message.chatId, message.id)
+            val fresh = slot.store.putMessage(message)
+            // A repeat from a later history sync can still bring reactions given since.
+            val given = message.reactions.orEmpty().count { slot.store.putReaction(message.chatId, message.id, it) }
+            when {
+                fresh -> emit(Event.TYPE_MESSAGE, slot.id, now(), message.chatId, message.id)
+                given > 0 -> emit(Event.TYPE_REACTION, slot.id, now(), message.chatId, message.id)
             }
+        }
+
+        override fun reaction(chatId: String, messageId: String, reaction: Reaction) {
+            if (reaction.timeMs == 0L) reaction.timeMs = now()
+            reacted(slot, chatId, messageId, reaction)
         }
 
         override fun media(chatId: String, messageId: String, file: File?) {

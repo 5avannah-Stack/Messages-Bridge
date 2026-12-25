@@ -153,25 +153,25 @@ func TestPairPhoneRejectsNationalNumbersBeforeConnecting(t *testing.T) {
 
 func TestSendingNeedsAPairedConnectedDevice(t *testing.T) {
 	b, _, dir := open(t)
-	if _, err := b.SendText(friend.User, "hi"); !errors.Is(err, ErrNotPaired) {
+	if _, err := b.SendText(friend.User, "hi", nil); !errors.Is(err, ErrNotPaired) {
 		t.Fatalf("sent without a device: %v", err)
 	}
 	pairOffline(t, b)
-	if _, err := b.SendText(friend.String(), "hi"); !errors.Is(err, whatsmeow.ErrNotConnected) {
+	if _, err := b.SendText(friend.String(), "hi", &Quote{ID: "A1", Text: "plain"}); !errors.Is(err, whatsmeow.ErrNotConnected) {
 		t.Fatalf("SendText while disconnected = %v", err)
 	}
 	file := filepath.Join(dir, "photo.jpg")
 	os.WriteFile(file, []byte("synthetic"), 0o600)
-	if _, err := b.SendMedia(friend.String(), file, "image", "image/jpeg", "", "", 0); !errors.Is(err, whatsmeow.ErrNotConnected) {
+	if _, err := b.SendMedia(friend.String(), file, "image", "image/jpeg", "", "", 0, nil); !errors.Is(err, whatsmeow.ErrNotConnected) {
 		t.Fatalf("SendMedia while disconnected = %v", err)
 	}
-	if _, err := b.SendMedia(friend.String(), file, "sticker", "image/webp", "", "", 0); err == nil {
+	if _, err := b.SendMedia(friend.String(), file, "sticker", "image/webp", "", "", 0, nil); err == nil {
 		t.Fatal("sent a kind WhatsApp media can't carry")
 	}
 	if err := b.MarkRead(friend.String(), "", "3EB0000000000000000001", time.Now().UnixMilli()); err == nil {
 		t.Fatal("marked read while disconnected")
 	}
-	if _, err := b.SendText("not a jid@", "hi"); err == nil {
+	if _, err := b.SendText("not a jid@", "hi", nil); err == nil {
 		t.Fatal("accepted a broken JID")
 	}
 }
@@ -209,7 +209,7 @@ func TestTextMessagesBecomeEvents(t *testing.T) {
 	b.handle(incoming("A1", friend, friend, &waE2E.Message{Conversation: proto.String("plain")}))
 	b.handle(incoming("A2", group, friend, &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 		Text: proto.String("a reply"), ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("A1")}}}))
-	b.handle(incoming("A3", friend, friend, &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{Text: proto.String("👍")}}))
+	b.handle(incoming("A3", friend, friend, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_REVOKE.Enum()}}))
 
 	// A person's first live message names their chat with their push name.
 	var named chat
@@ -231,7 +231,41 @@ func TestTextMessagesBecomeEvents(t *testing.T) {
 	n := len(r.events)
 	r.mu.Unlock()
 	if n != 3 {
-		t.Fatalf("a reaction is out of scope but made %d events", n-3)
+		t.Fatalf("a delete is out of scope but made %d events", n-3)
+	}
+}
+
+func TestReactionsComeAndGo(t *testing.T) {
+	b, r, _ := open(t)
+	react := func(emoji string) *waE2E.Message {
+		return &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{Key: &waCommon.MessageKey{ID: proto.String("A1")}, Text: proto.String(emoji)}}
+	}
+	b.handle(incoming("R1", group, friend, react("❤")))
+	b.handle(incoming("R2", group, friend, react("")))
+	want := reaction{Chat: group.String(), ID: "A1", Sender: friend.String(), PushName: "Synthetic Friend", Emoji: "❤️", Timestamp: 1_800_000_000_000}
+	for _, emoji := range []string{"❤️", ""} {
+		var got reaction
+		want.Emoji = emoji
+		if r.nextOf(t, "reaction", &got); got != want {
+			t.Fatalf("reaction = %+v", got)
+		}
+	}
+	if err := b.React(friend.String(), "", "A1", "👍"); !errors.Is(err, ErrNotPaired) {
+		t.Fatalf("reacted without a device: %v", err)
+	}
+}
+
+func TestRepliesCarryWhatTheyAnswer(t *testing.T) {
+	to := &waE2E.ContextInfo{StanzaID: proto.String("A1")}
+	for _, kind := range []string{"image", "video", "voice", "file"} {
+		msg := mediaMessage(kind, "synthetic/type", "", "", 0, whatsmeow.UploadResponse{})
+		if answer(msg, to); contextInfo(msg).GetStanzaID() != "A1" {
+			t.Fatalf("%s doesn't say what it answers", kind)
+		}
+	}
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("a reply")}}
+	if answer(msg, to); contextInfo(msg).GetStanzaID() != "A1" {
+		t.Fatal("a text doesn't say what it answers")
 	}
 }
 
@@ -280,6 +314,10 @@ func TestHistorySyncBringsChatsAndMessages(t *testing.T) {
 		Key:              &waCommon.MessageKey{RemoteJID: proto.String(friend.String()), FromMe: proto.Bool(false), ID: proto.String("H1")},
 		Message:          &waE2E.Message{Conversation: proto.String("from before")},
 		MessageTimestamp: proto.Uint64(1_700_000_000),
+		Reactions: []*waWeb.Reaction{
+			{Key: &waCommon.MessageKey{FromMe: proto.Bool(true)}, Text: proto.String("👍"), SenderTimestampMS: proto.Int64(5)},
+			{Key: &waCommon.MessageKey{FromMe: proto.Bool(false)}, Text: proto.String("❤️")},
+		},
 	}
 	photo := &waWeb.WebMessageInfo{
 		Key:              &waCommon.MessageKey{RemoteJID: proto.String(friend.String()), FromMe: proto.Bool(true), ID: proto.String("H2")},
@@ -301,6 +339,9 @@ func TestHistorySyncBringsChatsAndMessages(t *testing.T) {
 	r.nextOf(t, "message", &m)
 	if m.ID != "H1" || m.Text != "from before" || !m.History || m.Timestamp != 1_700_000_000_000 {
 		t.Fatalf("history message = %+v", m)
+	}
+	if len(m.Reactions) != 2 || !m.Reactions[0].FromMe || m.Reactions[0].Emoji != "👍" || m.Reactions[1].Sender != friend.String() {
+		t.Fatalf("history reactions = %+v", m.Reactions)
 	}
 	var p message
 	r.nextOf(t, "message", &p)

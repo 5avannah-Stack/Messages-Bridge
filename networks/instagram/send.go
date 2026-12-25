@@ -14,6 +14,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/ptr"
+	"go.mau.fi/util/variationselector"
 )
 
 // upload sends a file to Instagram's upload endpoint for a thread (by its numeric key) and returns its attachment id;
@@ -116,6 +117,25 @@ func (b *Bridge) SendMedia(chatID, path, kind, mime, caption, fileName string, s
 		_, err = b.SendText(chatID, caption, "")
 	}
 	return id, err
+}
+
+// React gives a message the person's reaction, or takes back the one they gave, which emoji names. Instagram wants its
+// emoji without the variation selector.
+func (b *Bridge) React(chatID, messageID, emoji string, remove bool) error {
+	cli, err := b.connected()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	status := slidetypes.ReactionStatusCreated
+	if remove {
+		status = slidetypes.ReactionStatusDeleted
+	}
+	_, err = cli.SendReaction(ctx, &slidetypes.CreateReactionRequest{Input: slidetypes.ReactionInput{
+		Emoji: variationselector.Remove(emoji), MessageID: messageID, ReactionStatus: status, ThreadID: chatID,
+	}})
+	return err
 }
 
 // MarkRead marks a chat read up to a message, here and for the others, as Instagram's web client does: the read, then
