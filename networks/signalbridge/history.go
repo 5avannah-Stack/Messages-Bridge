@@ -11,6 +11,7 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/backuppb"
+	"go.mau.fi/util/variationselector"
 )
 
 // History is what Signal offers a new linked device: when the person agrees on their phone while linking, the phone
@@ -93,6 +94,9 @@ func (b *Bridge) reportHistory(ctx context.Context, cli *signalmeow.Client) erro
 				continue
 			}
 			m.FromMe = author == cli.Store.ACI
+			for i := range m.Reactions {
+				m.Reactions[i].FromMe = m.Reactions[i].Sender == cli.Store.ACI.String()
+			}
 			if in := item.GetIncoming(); in != nil && !in.Read {
 				c.Unread++
 			}
@@ -189,7 +193,23 @@ func historyMessage(item *backuppb.ChatItem, chatID string, author uuid.UUID, ac
 	default:
 		return m, false
 	}
+	m.Reactions = historyReactions(item, aciOf)
 	return m, true
+}
+
+// historyReactions reads an archived message's reactions. FromMe is left to the caller, who knows the person's own id.
+func historyReactions(item *backuppb.ChatItem, aciOf func(uint64) uuid.UUID) []reaction {
+	given := item.GetStandardMessage().GetReactions()
+	if s := item.GetStickerMessage(); s != nil {
+		given = s.GetReactions()
+	}
+	var out []reaction
+	for _, x := range given {
+		if a := aciOf(x.GetAuthorId()); a != uuid.Nil && x.GetEmoji() != "" {
+			out = append(out, reaction{Sender: a.String(), Emoji: variationselector.FullyQualify(x.GetEmoji()), Timestamp: int64(x.GetSentTimestamp())})
+		}
+	}
+	return out
 }
 
 func join(given, family string) string {

@@ -75,6 +75,7 @@ type fake struct {
 	threads    int
 	texts      []*slidetypes.SendTextRequest
 	medias     []*slidetypes.SendMediaRequest
+	reactions  []slidetypes.ReactionInput
 	reads      []*slidetypes.MarkReadRequest
 	validation []*slidetypes.MarkReadRequest
 	mailboxes  int
@@ -151,6 +152,10 @@ func (f *fake) SendMedia(_ context.Context, req *slidetypes.SendMediaRequest) (*
 	defer f.mu.Unlock()
 	f.medias = append(f.medias, req)
 	return &slidetypes.SendMediaResponse{Message: slidetypes.SentMessage{ID: "mid.sent-media"}}, nil
+}
+func (f *fake) SendReaction(_ context.Context, req *slidetypes.CreateReactionRequest) (*slidetypes.SendReactionResponse, error) {
+	f.reactions = append(f.reactions, req.Input)
+	return &slidetypes.SendReactionResponse{}, nil
 }
 func (f *fake) MarkRead(_ context.Context, req *slidetypes.MarkReadRequest) (*slidetypes.MarkReadResponse, error) {
 	f.reads = append(f.reads, req)
@@ -351,6 +356,37 @@ func TestWhatEachContentBecomes(t *testing.T) {
 	post, _ := describe(parse(t, `{"id":"mid.x","timestamp_ms":"1","content":`+cases["post"].content+`}`), threadID, self)
 	if post.Text != "Synthetic post\nhttps://example.invalid/post" {
 		t.Errorf("shared post %q", post.Text)
+	}
+}
+
+func TestReactions(t *testing.T) {
+	b, r, f := loggedIn(t)
+	delta := func(data slidetypes.DeltaEvent) {
+		f.handler(context.Background(), &slidetypes.Delta{ThreadIGID: threadID, Data: data})
+	}
+	delta(&slidetypes.CreateReactionEvent{MessageID: "mid.synthetic1", Reaction: slidetypes.Reaction{
+		LogMessageID: "mid.reaction", Reaction: "❤", SenderFBID: 100000000000002, ReactionTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(9)}}})
+	var got reaction
+	r.nextOf(t, "reaction", &got)
+	want := reaction{Chat: threadID, ID: "mid.synthetic1", Sender: "100000000000002", Emoji: "❤️", Timestamp: 9}
+	if got != want {
+		t.Fatalf("reaction %+v", got)
+	}
+	// Taken back, named only by the reaction's own id.
+	delta(&slidetypes.DeleteReactionEvent{MessageID: "mid.other", Reaction: slidetypes.Reaction{LogMessageID: "mid.reaction"}})
+	got = reaction{}
+	r.nextOf(t, "reaction", &got)
+	if want.Emoji, want.Timestamp = "", 0; got != want {
+		t.Fatalf("taken back %+v", got)
+	}
+	if err := b.React(threadID, "mid.synthetic1", "❤️", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.React(threadID, "mid.synthetic1", "❤️", true); err != nil {
+		t.Fatal(err)
+	}
+	if x := f.reactions; x[0].Emoji != "❤" || x[0].MessageID != "mid.synthetic1" || x[0].ThreadID != threadID || x[0].ReactionStatus != slidetypes.ReactionStatusCreated || x[1].ReactionStatus != slidetypes.ReactionStatusDeleted {
+		t.Fatalf("sent %+v", x)
 	}
 }
 

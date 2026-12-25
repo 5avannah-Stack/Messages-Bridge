@@ -2,6 +2,7 @@ package cz.teous.messages.bridge.core
 
 import cz.teous.messages.bridge.contract.Chat
 import cz.teous.messages.bridge.contract.Message
+import cz.teous.messages.bridge.contract.Reaction
 import org.json.JSONObject
 
 /**
@@ -39,6 +40,16 @@ internal object GoEvents {
         mediaState = if (json.optBoolean("media")) Message.MEDIA_PENDING else Message.MEDIA_NONE
         history = json.optBoolean("history")
         replyToId = json.text("replyTo")
+        reactions = json.optJSONArray("reactions")?.let { a -> Array(a.length()) { reaction(a.getJSONObject(it)) } }
+    }
+
+    /** One person's reaction; an empty emoji means they took it back. */
+    fun reaction(json: JSONObject) = Reaction().apply {
+        senderId = json.text("sender")
+        senderName = json.text("pushName")
+        fromMe = json.optBoolean("fromMe")
+        emoji = json.optString("emoji")
+        timeMs = json.optLong("timestamp")
     }
 
     fun kind(name: String) = when (name) {

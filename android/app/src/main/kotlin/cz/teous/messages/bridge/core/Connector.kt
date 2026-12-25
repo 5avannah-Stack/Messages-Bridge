@@ -5,6 +5,7 @@ import cz.teous.messages.bridge.contract.Chat
 import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
+import cz.teous.messages.bridge.contract.Reaction
 import java.io.File
 
 /**
@@ -34,6 +35,9 @@ interface Connector {
     /** Sends and returns the network's id for the message. */
     fun send(chatId: String, out: Outgoing): String
 
+    /** Gives [message] the person's reaction [emoji] in place of any before it, or with [remove] takes that one back. */
+    fun react(chatId: String, message: Message, emoji: String, remove: Boolean)
+
     /** Read receipts for [message] and everything before it in [chatId]. */
     fun markRead(chatId: String, message: Message)
 
@@ -50,6 +54,8 @@ data class Outgoing(
     val fileName: String?,
     val durationS: Int,
     val replyToId: String?,
+    /** The message [replyToId] names, for a network whose replies carry what they answer; null when it isn't kept. */
+    val replyTo: Message?,
 )
 
 /** What a connector reports. Every call may come from any thread. */
@@ -61,6 +67,9 @@ interface ConnectorSink {
 
     /** A message, live or from history. Repeats are ignored. */
     fun message(message: Message)
+
+    /** Someone reacted to a message; an empty emoji takes theirs back. */
+    fun reaction(chatId: String, messageId: String, reaction: Reaction)
 
     /** The media of a message is saved at [file], or failed when [file] is null. */
     fun media(chatId: String, messageId: String, file: File?)

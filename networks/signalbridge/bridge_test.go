@@ -411,6 +411,40 @@ func TestSendNamesTheMessageAndQuotes(t *testing.T) {
 	}
 }
 
+func TestReactionsNameTheirMessage(t *testing.T) {
+	b, r := linkedBridge(t)
+	target := &signalpb.DataMessage_Reaction{Emoji: proto.String("❤"), TargetAuthorAciBinary: self[:], TargetSentTimestamp: proto.Uint64(5)}
+	b.handle(&events.ChatEvent{Info: events.MessageInfo{Sender: friend, ChatID: friend.String()}, Event: &signalpb.DataMessage{Timestamp: proto.Uint64(9), Reaction: target}})
+	var got reaction
+	r.nextOf(t, "reaction", &got)
+	if got != (reaction{Chat: friend.String(), ID: messageID(self, 5), Sender: friend.String(), PushName: "Synthetic Friend", Emoji: "❤️", Timestamp: 9}) {
+		t.Fatalf("reaction %+v", got)
+	}
+	// Taken back on another of the person's own devices.
+	target.Remove = proto.Bool(true)
+	b.handle(&events.ChatEvent{Info: events.MessageInfo{Sender: self, ChatID: friend.String()}, Event: &signalpb.DataMessage{Timestamp: proto.Uint64(10), Reaction: target}})
+	got = reaction{}
+	r.nextOf(t, "reaction", &got)
+	if !got.FromMe || got.Emoji != "" {
+		t.Fatalf("taken back %+v", got)
+	}
+	if n := len(r.all("message")) + len(r.all("chat")); n != 0 {
+		t.Fatalf("a reaction isn't a message: %d events", n)
+	}
+
+	var sent *signalpb.DataMessage
+	stub(t, &deliver, func(_ context.Context, _ *signalmeow.Client, _ string, content *signalpb.Content) error {
+		sent = content.GetDataMessage()
+		return nil
+	})
+	if err := b.React(friend.String(), messageID(friend, 7)+"|1", "👍", true); err != nil {
+		t.Fatal(err)
+	}
+	if x := sent.GetReaction(); x.GetEmoji() != "👍" || !x.GetRemove() || x.GetTargetSentTimestamp() != 7 || uuid.UUID(x.GetTargetAuthorAciBinary()) != friend {
+		t.Fatalf("sent %+v", x)
+	}
+}
+
 func TestSendWithoutConnectionFails(t *testing.T) {
 	b, _ := linkedBridge(t)
 	if _, err := b.SendText(friend.String(), "synthetic", ""); !errors.Is(err, ErrNotConnected) {
@@ -433,12 +467,14 @@ func TestHistoryArchive(t *testing.T) {
 		AuthorId: 2, DateSent: 1700000000000,
 		Item: &backuppb.ChatItem_StandardMessage{StandardMessage: &backuppb.StandardMessage{
 			Text:        &backuppb.Text{Body: "from before"},
+			Reactions:   []*backuppb.Reaction{{Emoji: "👍", AuthorId: 1, SentTimestamp: 1700000000001}, {Emoji: "👍", AuthorId: 9}},
 			Quote:       &backuppb.Quote{TargetSentTimestamp: proto.Uint64(1699999999999), AuthorId: 1},
 			Attachments: []*backuppb.MessageAttachment{{Pointer: &backuppb.FilePointer{ContentType: proto.String("video/mp4")}}},
 		}},
 	}
 	m, ok := historyMessage(item, friend.String(), friend, func(id uint64) uuid.UUID { return ids[id] })
-	if !ok || !m.History || m.Media || m.Kind != "video" || m.Text != "from before" || m.ReplyTo != messageID(self, 1699999999999) {
+	if !ok || !m.History || m.Media || m.Kind != "video" || m.Text != "from before" || m.ReplyTo != messageID(self, 1699999999999) ||
+		len(m.Reactions) != 1 || m.Reactions[0].Sender != self.String() || m.Reactions[0].Emoji != "👍" {
 		t.Fatalf("message %+v", m)
 	}
 	if _, ok := historyMessage(&backuppb.ChatItem{Item: &backuppb.ChatItem_UpdateMessage{}}, friend.String(), friend, nil); ok {

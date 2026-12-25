@@ -32,6 +32,17 @@ class SignalEventsTest {
     }
 
     @Test
+    fun reactionsReadLiveAndFromHistory() {
+        val given = """{"chat":"$friend","id":"$friend|5","sender":"$friend","pushName":"Synthetic Friend","fromMe":false,"emoji":"❤️","timestamp":9}"""
+        val r = GoEvents.reaction(JSONObject(given))
+        assertEquals(listOf(friend, "Synthetic Friend", false, "❤️", 9L), listOf(r.senderId, r.senderName, r.fromMe, r.emoji, r.timeMs))
+        // Taken back: the emoji is left out.
+        assertEquals("", GoEvents.reaction(JSONObject("""{"chat":"$friend","id":"$friend|5","fromMe":true}""")).emoji)
+        val m = GoEvents.message(BridgeContract.SIGNAL, JSONObject("""{"id":"$friend|5","chat":"$friend","timestamp":5,"kind":"text","history":true,"reactions":[$given]}"""))
+        assertEquals(listOf("❤️"), m.reactions?.map { it.emoji })
+    }
+
+    @Test
     fun personChatIsEndToEnd() {
         val c = GoEvents.chat(BridgeContract.SIGNAL, JSONObject("""{"id":"$friend","name":"Synthetic Friend","phone":"10000000002","group":false,"lastMs":5,"unread":-1}"""), endToEnd = true)
         assertEquals(Chat.TYPE_DIRECT, c.type)

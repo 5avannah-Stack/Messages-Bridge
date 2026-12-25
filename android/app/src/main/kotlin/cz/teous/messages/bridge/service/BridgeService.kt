@@ -14,6 +14,7 @@ import cz.teous.messages.bridge.contract.HistoryPage
 import cz.teous.messages.bridge.contract.IBridge
 import cz.teous.messages.bridge.contract.IBridgeListener
 import cz.teous.messages.bridge.contract.LoginStep
+import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.hub
@@ -95,6 +96,10 @@ open class BridgeService : Service() {
         override fun ack(seq: Long) = call { hub.ack(seq) }
 
         override fun setStandby(network: String, standby: Boolean) = call { hub.setStandby(network, standby) }
+
+        override fun react(network: String, chatId: String, messageId: String, emoji: String?) = call { hub.react(network, chatId, messageId, emoji) }
+
+        override fun message(network: String, chatId: String, messageId: String): Message? = call { hub.message(network, chatId, messageId) }
     }
 }
 

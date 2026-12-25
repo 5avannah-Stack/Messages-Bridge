@@ -56,8 +56,8 @@ every Go network).
   devices; `qr` shows a QR code that renews until scanned. The device shows in WhatsApp as "Chrome (Linux)" from
   "Messages".
 - **Receiving:** text, images, video, audio, voice notes, files and stickers, with replies' targets. Live media
-  downloads to `media/` after its message; media from history sync isn't downloaded. Reactions, edits and deletes are
-  skipped for now. A person's chat takes their contact or push name.
+  downloads to `media/` after its message; media from history sync isn't downloaded. Reactions come live and with
+  history. Edits and deletes are skipped for now. A person's chat takes their contact or push name.
 - **History:** WhatsApp sends a linked device its history once, right after pairing: chats with their unread counts and
   recent messages. For more, the bridge asks the person's phone, the way WhatsApp Web does (`backfill.go`, whatsmeow's
   history sync request): on each connection, once history syncs have been quiet for 10 seconds, up to 5 of the 10 most
@@ -65,7 +65,8 @@ every Go network).
   apart. Each request wakes the phone with a push. The phone answers when it's online, often at a later connection;
   an unanswered request is repeated after 6 hours, at most 3 times, and an answer with nothing older ends that chat's
   history. Media in history isn't downloaded.
-- **Sending:** text, and images, video, audio, voice notes and files up to 100 MB. WhatsApp doesn't echo what this device
+- **Sending:** text, replies (which carry the text they answer, as WhatsApp wants), reactions, and images, video,
+  audio, voice notes and files up to 100 MB. WhatsApp doesn't echo what this device
   sends, so the connector adds the sent message to history itself.
 - **Read:** read receipts go out for others' messages; reads on the person's other devices clear the chat here.
 - **Store:** whatsmeow's keys and sessions in `wa.db` (pure-Go SQLite, modernc), in the network's folder, with the
@@ -93,10 +94,10 @@ which `networks/libsignal.sh` builds for each ABI at the version mautrix-signal 
   has no request to the phone for more, so there is nothing to fetch later.
 - **Receiving:** text, long texts (over 2 KiB, which Signal sends as an attachment), images, video, audio, voice notes,
   files and stickers, with replies' targets. A message with several attachments arrives as one message per attachment,
-  the text on the first. Contacts, polls and payments show as a line saying what they are. Reactions, edits, deletes,
-  calls and view-once opens are skipped for now. A person's chat takes their name from the person's contacts or their
+  the text on the first. Contacts, polls and payments show as a line saying what they are. Reactions come live and with the
+  history archive. Edits, deletes, calls and view-once opens are skipped for now. A person's chat takes their name from the person's contacts or their
   Signal profile; a group its title.
-- **Sending:** text, replies, and images, video, audio, voice notes and files up to 100 MB. Signal plays voice notes only
+- **Sending:** text, replies, reactions, and images, video, audio, voice notes and files up to 100 MB. Signal plays voice notes only
   as AAC, so a voice note in another format arrives as audio. Signal doesn't echo what this device sends, so the
   connector adds the sent message to history itself.
 - **Read:** reading up to a message sends read receipts to each sender for every unread message before it; the bridge
@@ -125,9 +126,9 @@ encrypted: Meta removed the opt-in encryption on 8 May 2026, so the chats show a
   downloaded.
 - **Receiving:** text, photos, videos, voice notes, GIFs and stickers, and replies' targets. An album shows its first
   photo or video with a line saying how many more. View-once photos and videos stay in Instagram; shared posts, reels
-  and links show as a line with their title and link. Reactions, edits, unsends and group changes are skipped: the
-  contract has no reactions yet.
-- **Sending:** text, replies, photos, videos and voice notes up to 100 MB; audio goes as a voice note, files can't go
+  and links show as a line with their title and link. Reactions come live and with
+  history. Edits, unsends and group changes are skipped.
+- **Sending:** text, replies, reactions, photos, videos and voice notes up to 100 MB; audio goes as a voice note, files can't go
   (Instagram doesn't take them), and a caption follows the media as its own text. Instagram echoes what this device
   sends; the hub keeps the connector's own copy.
 - **Read:** reading up to a message tells Instagram (and so the other side); reads on the person's other devices clear

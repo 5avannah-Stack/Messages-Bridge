@@ -16,6 +16,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
+	"go.mau.fi/util/variationselector"
 )
 
 // The events Kotlin reads (InstagramConnector.kt, through GoEvents.kt), by kind. Chats and messages have the same
@@ -26,6 +27,7 @@ import (
 //	message message
 //	media   media                   a message's media is saved, or failed
 //	read    {chat, id}              read up to id on another of the person's devices
+//	reaction reaction               someone reacted to a message, or took it back
 //
 // A chat's id is Instagram's thread id, the one its events name; a message's id is Instagram's message id.
 
@@ -59,6 +61,20 @@ type message struct {
 	Media     bool   `json:"media"`
 	History   bool   `json:"history"`
 	ReplyTo   string `json:"replyTo,omitempty"`
+	// What people had given it already, for a message from history.
+	Reactions []reaction `json:"reactions,omitempty"`
+}
+
+// reaction is one person's reaction to the message ID, their only one: a new one replaces it, and an empty Emoji means
+// they took it back.
+type reaction struct {
+	Chat      string `json:"chat,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Sender    string `json:"sender,omitempty"`
+	PushName  string `json:"pushName,omitempty"`
+	FromMe    bool   `json:"fromMe"`
+	Emoji     string `json:"emoji,omitempty"`
+	Timestamp int64  `json:"timestamp,omitempty"`
 }
 
 type media struct {
@@ -123,6 +139,18 @@ func (b *Bridge) onDelta(ctx context.Context, d *slidetypes.Delta) {
 			threadID = v.Message.ThreadFBID
 		}
 		b.onMessage(ctx, threadID, v.Message)
+	case *slidetypes.CreateReactionEvent:
+		b.onReaction(d.ThreadIGID, v.MessageID, v.Reaction)
+	case *slidetypes.DeleteReactionEvent:
+		id, given := v.MessageID, v.Reaction
+		if given.SenderFBID == 0 {
+			// It names only the reaction itself; what it was on is kept from when it came.
+			if b.db.QueryRow(`SELECT msg, sender FROM bridge_reaction WHERE log_id = ?`, given.LogMessageID).Scan(&id, &given.SenderFBID) != nil {
+				return
+			}
+		}
+		given.Reaction = ""
+		b.onReaction(d.ThreadIGID, id, given)
 	case *slidetypes.MarkReadEvent:
 		// The person read the thread on another device or in Instagram.
 		if last := b.thread(d.ThreadIGID).lastMsg; last != "" {
@@ -131,8 +159,30 @@ func (b *Bridge) onDelta(ctx context.Context, d *slidetypes.Delta) {
 	}
 }
 
+// onReaction reports a reaction, or one taken back when it has no emoji.
+func (b *Bridge) onReaction(threadID, messageID string, x slidetypes.Reaction) {
+	if threadID == "" || messageID == "" {
+		return
+	}
+	if x.LogMessageID != "" && x.Reaction != "" {
+		_, _ = b.db.Exec(`INSERT OR REPLACE INTO bridge_reaction (log_id, msg, sender) VALUES (?, ?, ?)`, x.LogMessageID, messageID, x.SenderFBID)
+	}
+	_, self := b.client()
+	r := reactionOf(x, self)
+	r.Chat, r.ID = threadID, messageID
+	b.emit("reaction", r)
+}
+
+func reactionOf(x slidetypes.Reaction, self int64) reaction {
+	r := reaction{Sender: strconv.FormatInt(x.SenderFBID, 10), FromMe: x.SenderFBID == self && self != 0, Emoji: variationselector.FullyQualify(x.Reaction)}
+	if !x.ReactionTimestampMS.IsZero() {
+		r.Timestamp = x.ReactionTimestampMS.UnixMilli()
+	}
+	return r
+}
+
 // onMessage reports one message, after the chat it's in when the bridge hasn't seen that chat yet. Edits, unsends,
-// reactions, group changes and Instagram's notices aren't in this version.
+// group changes and Instagram's notices aren't in this version.
 func (b *Bridge) onMessage(ctx context.Context, threadID string, msg *slidetypes.Message) {
 	if threadID == "" {
 		return
@@ -176,6 +226,11 @@ func describe(msg *slidetypes.Message, threadID string, self int64) (message, st
 		m.PushName = s.UserDict.FullName
 		if m.PushName == "" {
 			m.PushName = s.Name
+		}
+	}
+	for _, x := range msg.Reactions {
+		if x != nil && x.Reaction != "" {
+			m.Reactions = append(m.Reactions, reactionOf(*x, self))
 		}
 	}
 	switch c := msg.Content.Content.(type) {

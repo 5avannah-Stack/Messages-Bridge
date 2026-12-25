@@ -68,6 +68,25 @@ func (b *Bridge) SendMedia(chatID, path, kind, mime, caption, fileName string, s
 	})
 }
 
+// React gives a message the person's reaction, or takes back the one they gave (emoji names it then, as Signal asks).
+func (b *Bridge) React(chatID, messageID, emoji string, remove bool) error {
+	author, id, err := parseMessageID(messageID)
+	if err != nil {
+		return err
+	}
+	_, err = b.send(chatID, "", func(_ context.Context, _ *signalmeow.Client, dm *signalpb.DataMessage) error {
+		dm.RequiredProtocolVersion = proto.Uint32(uint32(signalpb.DataMessage_REACTIONS))
+		dm.Reaction = &signalpb.DataMessage_Reaction{
+			Emoji:                 proto.String(emoji),
+			Remove:                proto.Bool(remove),
+			TargetAuthorAciBinary: author[:],
+			TargetSentTimestamp:   proto.Uint64(id),
+		}
+		return nil
+	})
+	return err
+}
+
 var (
 	lastSentMu sync.Mutex
 	lastSent   uint64

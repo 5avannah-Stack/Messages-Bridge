@@ -47,7 +47,7 @@ func (n waNet) Disconnect()              { n.b.Disconnect() }
 func (n waNet) Logout() error            { return n.b.Logout() }
 func (n waNet) Close() error             { return n.b.Close() }
 
-func (n waNet) SendText(chat, text string) (string, error) { return n.b.SendText(chat, text) }
+func (n waNet) SendText(chat, text string) (string, error) { return n.b.SendText(chat, text, nil) }
 
 // MarkRead names the sender only in a group, as WhatsAppConnector does.
 func (n waNet) MarkRead(m standby.Message) error {

@@ -2,6 +2,8 @@
 // Part of the Messages Bridge contract (docs/CONTRACT.md). Append only: never reorder, remove or retype a field.
 package cz.teous.messages.bridge.contract;
 
+import cz.teous.messages.bridge.contract.Reaction;
+
 /** One message. Media isn't inside: Messages reads it with openMedia() once mediaState is READY. */
 parcelable Message {
     const int KIND_TEXT = 1;
@@ -39,4 +41,6 @@ parcelable Message {
     @nullable String replyToId;
     /** For a message sent through send(), the localId it was sent with. */
     @nullable String localId;
+    /** Version 4. Its reactions, oldest first, one per person; null when it has none. */
+    @nullable Reaction[] reactions;
 }

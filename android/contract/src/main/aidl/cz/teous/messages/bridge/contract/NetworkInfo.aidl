@@ -11,6 +11,8 @@ parcelable NetworkInfo {
     const int CAP_READ_RECEIPTS = 4;    // markRead() tells the other side
     const int CAP_END_TO_END = 8;       // chats are end to end encrypted all the way to this phone
     const int CAP_GROUPS = 16;
+    const int CAP_REACTIONS = 32;       // react() works, and messages carry their reactions (version 4)
+    const int CAP_REPLIES = 64;         // send() takes replyToId (version 4)
 
     String id;
     String name;

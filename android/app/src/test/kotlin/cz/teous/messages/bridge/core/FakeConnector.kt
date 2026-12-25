@@ -14,7 +14,7 @@ class FakeConnector(val dir: File, val sink: ConnectorSink) : Connector {
         id = ID
         name = "Fake"
         loginFlows = arrayOf(LoginFlow().apply { id = "code"; name = "Code" })
-        capabilities = NetworkInfo.CAP_MEDIA
+        capabilities = NetworkInfo.CAP_MEDIA or NetworkInfo.CAP_REACTIONS or NetworkInfo.CAP_REPLIES
         maxMediaBytes = 1_000
     }
     override val wakePackages = setOf("org.example.fake")
@@ -57,6 +57,11 @@ class FakeConnector(val dir: File, val sink: ConnectorSink) : Connector {
         if (failSend) throw java.io.IOException("offline")
         sent += out to out.file?.readBytes()
         return "remote-${out.localId}"
+    }
+
+    override fun react(chatId: String, message: Message, emoji: String, remove: Boolean) {
+        if (failSend) throw IllegalStateException("synthetic failure")
+        calls += "${if (remove) "unreact" else "react"} ${message.id} $emoji"
     }
 
     override fun markRead(chatId: String, message: Message) {

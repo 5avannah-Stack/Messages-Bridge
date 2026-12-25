@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/util/variationselector"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -26,6 +28,7 @@ import (
 //	message     message
 //	media       media                   a message's media is saved, or failed
 //	read        {chat, id}              read up to id on another of the person's devices
+//	reaction    reaction                someone reacted to a message, or took it back
 
 type state struct {
 	State  string `json:"state"`
@@ -77,6 +80,20 @@ type message struct {
 	Media       bool   `json:"media"`
 	History     bool   `json:"history"`
 	ReplyTo     string `json:"replyTo,omitempty"`
+	// What people had given it already, for a message from history.
+	Reactions []reaction `json:"reactions,omitempty"`
+}
+
+// reaction is one person's reaction to the message ID, their only one: a new one replaces it, and an empty Emoji means
+// they took it back.
+type reaction struct {
+	Chat      string `json:"chat,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Sender    string `json:"sender,omitempty"`
+	PushName  string `json:"pushName,omitempty"`
+	FromMe    bool   `json:"fromMe"`
+	Emoji     string `json:"emoji,omitempty"`
+	Timestamp int64  `json:"timestamp,omitempty"`
 }
 
 type media struct {
@@ -132,10 +149,17 @@ func (b *Bridge) handle(evt any) {
 	}
 }
 
-func (b *Bridge) onMessage(v *events.Message, history bool) {
+func (b *Bridge) onMessage(v *events.Message, history bool, given ...*waWeb.Reaction) {
+	if r := b.reactionOf(v); r != nil {
+		b.emit("reaction", *r)
+		return
+	}
 	m, downloadable := b.describe(v)
+	for _, x := range given {
+		m.Reactions = append(m.Reactions, historyReaction(v.Info.Chat, x))
+	}
 	if m.Kind == "other" && m.Text == "" {
-		// Reactions, edits, deletes, protocol messages: not in this version.
+		// Edits, deletes, protocol messages: not in this version.
 		return
 	}
 	m.History = history
@@ -195,12 +219,51 @@ func (b *Bridge) onHistory(conversations []*waHistorySync.Conversation, onDemand
 			if err != nil {
 				continue
 			}
-			b.onMessage(evt, true)
+			b.onMessage(evt, true, web.GetReactions()...)
 		}
 		if onDemand {
 			b.noteAnswer(jid, b.oldest(jid) == before)
 		}
 	}
+}
+
+// reactionOf reads a reaction, or returns nil for anything else. Some groups encrypt theirs once more; one that can't be
+// read is nil too, and describe then drops it.
+func (b *Bridge) reactionOf(v *events.Message) *reaction {
+	x := v.Message.GetReactionMessage()
+	if x == nil && v.Message.GetEncReactionMessage() != nil {
+		x, _ = b.cli.DecryptReaction(context.Background(), v)
+	}
+	if x == nil || x.GetKey().GetID() == "" {
+		return nil
+	}
+	// WhatsApp names one person by number or by LID; the other one in a chat of two goes by the chat's own id, as in
+	// historyReaction, so a new reaction finds the one it replaces.
+	sender := v.Info.Chat
+	if v.Info.IsGroup || v.Info.IsFromMe {
+		sender = v.Info.Sender.ToNonAD()
+	}
+	return &reaction{
+		Chat:      v.Info.Chat.String(),
+		ID:        x.GetKey().GetID(),
+		Sender:    sender.String(),
+		PushName:  v.Info.PushName,
+		FromMe:    v.Info.IsFromMe,
+		Emoji:     variationselector.FullyQualify(x.GetText()),
+		Timestamp: v.Info.Timestamp.UnixMilli(),
+	}
+}
+
+// historyReaction reads a reaction a history sync carries with its message. Its key names who gave it: the participant
+// in a group, else the other person in the chat.
+func historyReaction(chat types.JID, x *waWeb.Reaction) reaction {
+	r := reaction{FromMe: x.GetKey().GetFromMe(), Emoji: variationselector.FullyQualify(x.GetText()), Timestamp: x.GetSenderTimestampMS()}
+	if !r.FromMe {
+		if r.Sender = x.GetKey().GetParticipant(); r.Sender == "" {
+			r.Sender = chat.String()
+		}
+	}
+	return r
 }
 
 // describe reads one message's content; it returns the media to download, if any.

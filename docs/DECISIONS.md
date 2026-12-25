@@ -40,8 +40,7 @@
   client, so it is the maintained one. It still imports a few of mautrix-go's types (MPL-2.0), which get linked but
   aren't used here. The login takes the cookies of Instagram's own page, as Messages' server bridge does, rather than
   a password flow, so Instagram handles two-factor codes and checks itself. That page's "logged in" URL pattern needed
-  a contract field (`LoginStep.waitForUrl`, contract version 2). Reactions aren't shown: the contract has no
-  reactions yet, and adding them is a change in Messages too. The release APK grows from 16.3 to 20.8 MB.
+  a contract field (`LoginStep.waitForUrl`, contract version 2). The release APK grows from 16.3 to 20.8 MB.
 - Signal links only by a QR code scanned with Signal on another phone (`OVERVIEW.md`, Signal), so the bridge's Signal
   serves accounts whose main phone isn't the one running Messages.
 - **The desktop helper** (Messages DECISIONS 57; `DESKTOP.md`). `messages-standby` lets ConTacts desktop stand in for
@@ -50,3 +49,6 @@
   output, so ConTacts stays closed source and the helper is its own AGPL program from this repo. On Windows it is built
   with llvm-mingw against libsignal's `x86_64-pc-windows-gnullvm` build, since Go's cgo can't link MSVC libraries.
 - Staying connected (from the WhatsApp spike): wake on the network's own notification, a half-hourly catch-up, and connected while Messages is on screen; no permanent foreground service.
+- **Reactions** are one per person, as WhatsApp, Signal and Instagram have them (contract version 4). `react` waits for
+  the network, unlike `send`: Messages shows the reaction at once and only needs to know when to take it back. A
+  reaction taken back is kept as an empty one, so an older copy from a history sync can't return it.
