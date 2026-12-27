@@ -49,6 +49,12 @@
   output, so ConTacts stays closed source and the helper is its own AGPL program from this repo. On Windows it is built
   with llvm-mingw against libsignal's `x86_64-pc-windows-gnullvm` build, since Go's cgo can't link MSVC libraries.
 - Staying connected (from the WhatsApp spike): wake on the network's own notification, a half-hourly catch-up, and connected while Messages is on screen; no permanent foreground service.
+- **Notification access stays the person's tap, asked for as part of connecting a network.** Android gives it to an app
+  without a tap only when the app is part of the system or the phone is managed by a company. A companion device
+  (`CompanionDeviceManager`) would swap the settings page for two dialogs and needs a device that doesn't exist.
+  The way without it is the networks' own push for linked clients, through Google's FCM: whatsmeow, signalmeow and
+  instameow can each register a push address. It isn't built: whether a push arrives can only be proven with real accounts,
+  and one more registration is one more thing Instagram may challenge.
 - **Reactions** are one per person, as WhatsApp, Signal and Instagram have them (contract version 4). `react` waits for
   the network, unlike `send`: Messages shows the reaction at once and only needs to know when to take it back. A
   reaction taken back is kept as an empty one, so an older copy from a history sync can't return it.

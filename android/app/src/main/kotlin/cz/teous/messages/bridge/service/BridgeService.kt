@@ -18,6 +18,7 @@ import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.hub
+import cz.teous.messages.bridge.wake.NetworkNotifications
 
 /**
  * The service Messages binds (docs/CONTRACT.md). On API 31 and up the system lets only holders of the knownSigner
@@ -59,6 +60,7 @@ open class BridgeService : Service() {
                 minClientVersion = 1
                 appVersion = BuildConfig.VERSION_NAME
                 appVersionCode = BuildConfig.VERSION_CODE.toLong()
+                notificationAccess = NetworkNotifications.granted(this@BridgeService)
             }
         }
 

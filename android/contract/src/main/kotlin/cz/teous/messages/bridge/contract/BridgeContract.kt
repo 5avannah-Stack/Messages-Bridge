@@ -2,8 +2,12 @@
 // Part of the Messages Bridge contract (docs/CONTRACT.md).
 package cz.teous.messages.bridge.contract
 
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 
 /** The names and keys both apps agree on. Messages copies this file with the AIDL files. */
 object BridgeContract {
@@ -29,12 +33,34 @@ object BridgeContract {
     const val BRIDGE_CERT_SHA256 = "60ec6cde560e55c50196c9023ef84a853c319612546bd9297ba0c9f953988b48"
     const val MESSAGES_CERT_SHA256 = "6361ec9efb37a88465baddf9a8e5968760d1da12bb95969df79b35019eb42f25"
 
+    /** The bridge's notification listener, which BridgeInfo.notificationAccess is about (version 5). */
+    const val NOTIFICATION_LISTENER = "cz.teous.messages.bridge.wake.NetworkNotifications"
+
     const val WHATSAPP = "whatsapp"
     const val SIGNAL = "signal"
     const val INSTAGRAM = "instagram"
 
     /** The intent Messages binds with. Check [isGenuineBridge] first: a package name alone proves nothing. */
     fun bindIntent(): Intent = Intent(ACTION_BIND).setPackage(BRIDGE_PACKAGE)
+
+    /**
+     * Android's page where the person lets the bridge see notifications, on the bridge's own switch, or Android 10's list
+     * of all apps. Only the person can turn it on.
+     */
+    fun notificationAccessIntent(): Intent =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(BRIDGE_PACKAGE, NOTIFICATION_LISTENER).flattenToString())
+        } else {
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        }
+
+    /**
+     * The bridge's own page in Android's settings. Its menu has "Allow restricted settings" once Android has refused the
+     * access, as Android 15 and up do for an app from a store they don't know.
+     */
+    fun bridgeSettingsIntent(): Intent =
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", BRIDGE_PACKAGE, null))
 
     /** Whether the installed bridge is signed with T's bridge key (or a key that rotated from it). */
     fun isGenuineBridge(pm: PackageManager, certSha256: String = BRIDGE_CERT_SHA256): Boolean =

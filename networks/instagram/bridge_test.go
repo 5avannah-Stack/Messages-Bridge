@@ -39,13 +39,28 @@ type recorder struct {
 	got    chan event
 }
 
-func newRecorder() *recorder { return &recorder{got: make(chan event, 256)} }
+func newRecorder() *recorder { return &recorder{got: make(chan event, 1024)} }
 
 func (r *recorder) OnEvent(kind string, payload string) {
 	r.mu.Lock()
 	r.events = append(r.events, event{kind, payload})
 	r.mu.Unlock()
 	r.got <- event{kind, payload}
+}
+
+// messages takes the messages reported so far.
+func (r *recorder) messages() []message {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []message
+	for _, e := range r.events {
+		var m message
+		if e.kind == "message" && json.Unmarshal([]byte(e.payload), &m) == nil {
+			out = append(out, m)
+		}
+	}
+	r.events = nil
+	return out
 }
 
 func (r *recorder) nextOf(t *testing.T, kind string, into any) {
@@ -67,27 +82,44 @@ func (r *recorder) nextOf(t *testing.T, kind string, into any) {
 
 // fake stands in for instameow's client and records what the bridge asked of it.
 type fake struct {
-	mu         sync.Mutex
-	handler    func(context.Context, slidetypes.ClientEvent) error
-	loadErr    error
-	seq        int64
-	connected  chan struct{}
-	threads    int
-	texts      []*slidetypes.SendTextRequest
-	medias     []*slidetypes.SendMediaRequest
-	reactions  []slidetypes.ReactionInput
-	reads      []*slidetypes.MarkReadRequest
-	validation []*slidetypes.MarkReadRequest
-	mailboxes  int
-	pages      []string // the cursor of each older page asked for
-	history    *history // when set, threads carry messages and pages come from it
+	mu           sync.Mutex
+	handler      func(context.Context, slidetypes.ClientEvent) error
+	loadErr      error
+	seq          int64
+	connected    chan struct{}
+	threads      int
+	texts        []*slidetypes.SendTextRequest
+	medias       []*slidetypes.SendMediaRequest
+	reactions    []slidetypes.ReactionInput
+	reads        []*slidetypes.MarkReadRequest
+	validation   []*slidetypes.MarkReadRequest
+	mailboxes    int
+	pages        []string // the cursor of each older page asked for
+	history      *history // when set, threads carry messages and pages come from it
+	stateErr     error    // the saved position can't be used any more
+	loadFailures int
+	readUpTo     int64 // how far the person has read the thread on another device
 }
 
 func newFake() *fake { return &fake{connected: make(chan struct{}, 4)} }
 
+// failLoads makes the next n index loads fail as they do without a network.
+func (f *fake) failLoads(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loadFailures = n
+}
+
 func (f *fake) LoadIndex(context.Context) (*types.PolarisViewer, *slidetypes.Mailbox, error) {
 	if f.loadErr != nil {
 		return nil, nil, f.loadErr
+	}
+	f.mu.Lock()
+	failing := f.loadFailures > 0
+	f.loadFailures--
+	f.mu.Unlock()
+	if failing {
+		return nil, nil, errors.New("synthetic: no network")
 	}
 	f.seq = 5
 	mb := &slidetypes.Mailbox{UQSeqID: 5}
@@ -97,7 +129,7 @@ func (f *fake) LoadIndex(context.Context) (*types.PolarisViewer, *slidetypes.Mai
 	return v, mb, nil
 }
 func (f *fake) GetOwnFBID() int64               { return self }
-func (f *fake) LoadState(json.RawMessage) error { return nil }
+func (f *fake) LoadState(json.RawMessage) error { return f.stateErr }
 func (f *fake) DumpState() (json.RawMessage, error) {
 	return json.RawMessage(`{"synthetic":true}`), nil
 }
@@ -138,6 +170,9 @@ func (f *fake) thread() *slidetypes.ThreadInfo {
 	t := thread()
 	if f.history != nil {
 		t.LastActivityTimestampMS = jsontime.UnixMilliString{Time: time.UnixMilli(f.history.newest)}
+	}
+	if f.readUpTo != 0 {
+		t.SlideReadReceipts = []slidetypes.ReadReceipt{{ParticipantFBID: self, WatermarkTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(f.readUpTo)}}}
 	}
 	return t
 }
@@ -529,6 +564,135 @@ func TestHistoryStopsAtTheFirstMessage(t *testing.T) {
 	b.backfill(context.Background(), f)
 	if f.threads != 1 || strings.Join(f.pages, ",") != "20" {
 		t.Fatalf("thread %d, pages %v", f.threads, f.pages)
+	}
+}
+
+// asleep has a session whose one chat is read up to its newest message, and is disconnected.
+func asleep(t *testing.T) (*Bridge, *recorder, *fake) {
+	t.Helper()
+	b, r, f, _ := open(t)
+	f.history = &history{total: 30, newest: 1_800_000_000_000}
+	if _, err := b.LoginCookies(syntheticCookies); err != nil {
+		t.Fatal(err)
+	}
+	b.pace = func(ctx context.Context) bool { return ctx.Err() == nil }
+	b.backfill(context.Background(), f)
+	for _, m := range r.messages() {
+		if !m.History {
+			t.Fatalf("what was there at the login is history: %+v", m)
+		}
+	}
+	return b, r, f
+}
+
+// arrive puts n new messages into the chat, a second apart.
+func (f *fake) arrive(n int) {
+	f.history.total += n
+	f.history.newest += int64(n) * 1000
+}
+
+func live(ms []message) (ids []string) {
+	for _, m := range ms {
+		if !m.History {
+			ids = append(ids, m.ID)
+		}
+	}
+	return ids
+}
+
+func TestWhatCameDuringSleepIsNewsNotHistory(t *testing.T) {
+	b, r, f := asleep(t)
+	f.arrive(2)
+	b.inboxAt = time.Time{}
+	b.backfill(context.Background(), f)
+	// The page starts with the two new ones; they're told in the order they were written.
+	if got := strings.Join(live(r.messages()), ","); got != "mid.history001,mid.history000" {
+		t.Fatalf("live: %s", got)
+	}
+	// Seen now, so the next wake doesn't tell them again.
+	f.arrive(1)
+	b.inboxAt = time.Time{}
+	b.backfill(context.Background(), f)
+	if got := strings.Join(live(r.messages()), ","); got != "mid.history000" {
+		t.Fatalf("live at the next wake: %s", got)
+	}
+}
+
+func TestWhatWasReadElsewhereDuringSleepIsHistory(t *testing.T) {
+	b, r, f := asleep(t)
+	f.arrive(3)
+	f.readUpTo = f.history.newest - 1000
+	b.inboxAt = time.Time{}
+	b.backfill(context.Background(), f)
+	if got := strings.Join(live(r.messages()), ","); got != "mid.history000" {
+		t.Fatalf("live: %s", got)
+	}
+}
+
+func TestAChatStartedDuringSleepIsNews(t *testing.T) {
+	b, r, f, _ := open(t)
+	if _, err := b.LoginCookies(syntheticCookies); err != nil {
+		t.Fatal(err)
+	}
+	// The login's inbox had this chat's older messages; it wasn't read before the new one came.
+	b.setMeta(metaSince, "1800000000000")
+	f.history = &history{total: 3, newest: 1_800_000_001_000}
+	b.pace = func(ctx context.Context) bool { return ctx.Err() == nil }
+	b.inboxAt = time.Time{}
+	b.backfill(context.Background(), f)
+	if got := strings.Join(live(r.messages()), ","); got != "mid.history000" {
+		t.Fatalf("live: %s", got)
+	}
+}
+
+func TestMoreThanAPageDuringSleepIsAllRead(t *testing.T) {
+	b, r, f := asleep(t)
+	f.arrive(45)
+	b.inboxAt = time.Time{}
+	b.backfill(context.Background(), f)
+	if got := live(r.messages()); len(got) != 45 || got[0] != "mid.history044" || got[44] != "mid.history000" {
+		t.Fatalf("%d live: %v", len(got), got)
+	}
+}
+
+// A position Instagram or instameow no longer takes (a day old, or a resnapshot) starts again from the inbox, so the
+// socket never replays what came meanwhile. A message that then comes live mustn't hide the ones before it.
+func TestALostPositionLosesNoMessage(t *testing.T) {
+	b, r, f := asleep(t)
+	f.arrive(2)
+	f.seq, f.stateErr = 0, errors.New("synthetic: too old")
+	b.pace = func(ctx context.Context) bool { <-ctx.Done(); return false }
+	if err := b.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	<-f.connected
+	f.arrive(1)
+	f.handler(context.Background(), &slidetypes.Delta{ThreadIGID: threadID, Data: &slidetypes.NewMessageEvent{Message: f.history.page("").Edges[0].Node}})
+	b.Disconnect()
+	idle(t, b)
+	r.messages()
+	b.pace = func(ctx context.Context) bool { return ctx.Err() == nil }
+	b.backfill(context.Background(), f)
+	if got := strings.Join(live(r.messages()), ","); got != "mid.history002,mid.history001,mid.history000" {
+		t.Fatalf("live: %s", got)
+	}
+}
+
+func TestTheFirstConnectionIsTriedAgain(t *testing.T) {
+	b, _, f, _ := open(t)
+	if _, err := b.LoginCookies(syntheticCookies); err != nil {
+		t.Fatal(err)
+	}
+	stub(t, &retryDelay, func(int) time.Duration { return time.Millisecond })
+	f.seq, f.stateErr = 0, errors.New("synthetic: too old")
+	f.failLoads(2)
+	if err := b.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-f.connected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a connection that failed once is tried again while it's wanted")
 	}
 }
 

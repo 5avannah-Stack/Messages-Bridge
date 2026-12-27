@@ -132,12 +132,17 @@ func (b *Bridge) Account() string {
 // IsConnected says whether the socket is up.
 func (b *Bridge) IsConnected() bool { return b.cli.IsConnected() }
 
-// Connect opens the socket of a paired device. An unpaired one logs in with PairPhone or LoginQR.
+// Connect opens the socket of a paired device. An unpaired one logs in with PairPhone or LoginQR. A first try that
+// fails for the network is repeated until Disconnect, as a connection lost later is.
 func (b *Bridge) Connect() error {
 	if !b.IsPaired() {
 		return ErrNotPaired
 	}
-	return b.cli.Connect()
+	b.cli.InitialAutoReconnect = true
+	if err := b.cli.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+		return err
+	}
+	return nil
 }
 
 // Disconnect closes the socket and keeps the pairing.

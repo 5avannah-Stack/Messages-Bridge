@@ -158,6 +158,7 @@ func (b *Bridge) Connect() error {
 	}
 	b.connCancel = cancel
 	go b.watch(b.cli, statuses)
+	go b.announce(ctx, b.cli)
 	if !b.historyRun && b.historyPending(ctx) {
 		b.historyRun = true
 		go b.syncHistory(ctx, b.cli)
@@ -214,6 +215,24 @@ func (b *Bridge) Logout() error {
 	b.cli = nil
 	b.mu.Unlock()
 	return unlinkErr
+}
+
+// announce reports that the sockets are up. signalmeow leaves out a status equal to the last one, also when the last one
+// was from the connection before, so after a sleep watch may never hear of it. Said twice, it changes nothing.
+func (b *Bridge) announce(ctx context.Context, cli *signalmeow.Client) {
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if connected(cli) {
+				b.emit("state", state{State: "connected"})
+				return
+			}
+		}
+	}
 }
 
 // watch turns signalmeow's connection statuses into "state" events until the loops stop.

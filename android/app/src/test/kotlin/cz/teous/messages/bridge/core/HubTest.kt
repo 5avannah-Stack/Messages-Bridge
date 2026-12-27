@@ -1,7 +1,9 @@
 package cz.teous.messages.bridge.core
 
 import android.app.Application
+import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
+import org.json.JSONObject
 import org.robolectric.RuntimeEnvironment
 import cz.teous.messages.bridge.contract.AccountState
 import cz.teous.messages.bridge.contract.Chat
@@ -12,6 +14,7 @@ import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.contract.SendResult
+import cz.teous.messages.bridge.wake.CatchUp
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -49,11 +53,13 @@ class HubTest {
         root.deleteRecursively()
     }
 
-    private fun hub(paired: Boolean = true, now: () -> Long = System::currentTimeMillis): Hub {
+    private val awake = CopyOnWriteArrayList<Long>()
+
+    private fun hub(paired: Boolean = true, threads: Int = 1, now: () -> Long = System::currentTimeMillis): Hub {
         // Paired before the hub opens, as a store left by an earlier run; a logout's fresh connector isn't.
         if (paired) File(root, "networks/${FakeConnector.ID}").apply { mkdirs() }.resolve("paired").writeText("1")
         val factory = ConnectorFactory { dir, sink -> FakeConnector(dir, sink).also { fake = it } }
-        return Hub(context, root, mapOf(FakeConnector.ID to factory), Executors.newSingleThreadExecutor(), Executors.newSingleThreadScheduledExecutor(), { wakes.incrementAndGet() }, now)
+        return Hub(context, root, mapOf(FakeConnector.ID to factory), Executors.newFixedThreadPool(threads), Executors.newSingleThreadScheduledExecutor(), { wakes.incrementAndGet() }, { awake += it }, now)
             .also { hubs += it }
     }
 
@@ -68,8 +74,8 @@ class HubTest {
         this.history = history
     }
 
-    private fun waitFor(what: String, check: () -> Boolean) {
-        val until = System.currentTimeMillis() + 5_000
+    private fun waitFor(what: String, ms: Long = 5_000, check: () -> Boolean) {
+        val until = System.currentTimeMillis() + ms
         while (!check()) {
             if (System.currentTimeMillis() > until) throw AssertionError("timed out waiting for $what")
             Thread.sleep(10)
@@ -91,6 +97,65 @@ class HubTest {
         waitFor("wake") { wakes.get() > 0 }
         hub.ack(events.last().seq)
         assertTrue(hub.events(0, 100).none { it.seq <= events.last().seq })
+    }
+
+    /** Messages reads and acks everything stored, as a wake makes it. */
+    private fun read(hub: Hub): List<String> {
+        val events = hub.events(0, 500)
+        events.lastOrNull()?.let { hub.ack(it.seq) }
+        return events.filter { it.type == Event.TYPE_MESSAGE }.mapNotNull { it.message?.id }
+    }
+
+    @Test
+    fun aWakeThatFallsInTheGapIsMadeUpOnce() {
+        val hub = hub()
+        fake.sink.message(message("a", 1_000))
+        waitFor("wake") { wakes.get() == 1 }
+        assertEquals(listOf("a"), read(hub))
+        // The second and third of a burst come within the gap: one more wake brings both, right after it.
+        fake.sink.message(message("b", 2_000))
+        Thread.sleep(100)
+        fake.sink.message(message("c", 3_000))
+        assertEquals(1, wakes.get())
+        waitFor("the wake after the gap") { wakes.get() == 2 }
+        assertEquals(listOf("b", "c"), read(hub))
+        Thread.sleep(2_500)
+        assertEquals(2, wakes.get())
+    }
+
+    @Test
+    fun whatAListenerMissedWakesMessages() {
+        val hub = hub()
+        // Its process died before the push arrived.
+        hub.setListener(object : IBridgeListener.Stub() {
+            override fun onEvents(events: Array<Event>) = throw DeadObjectException()
+        })
+        fake.sink.message(message("a", 1_000))
+        waitFor("wake") { wakes.get() > 0 }
+        assertTrue("a" in read(hub))
+    }
+
+    @Test
+    fun aPushNobodyReadsIsFollowedByAWake() {
+        val hub = hub()
+        // Android froze Messages with its listener still set: pushes go out and nothing reads them.
+        hub.setListener(object : IBridgeListener.Stub() {
+            override fun onEvents(events: Array<Event>) = Unit
+        })
+        fake.sink.message(message("a", 1_000))
+        waitFor("wake", 10_000) { wakes.get() > 0 }
+        assertTrue("a" in read(hub))
+    }
+
+    @Test
+    fun aPushMessagesReadsNeedsNoWake() {
+        val hub = hub()
+        hub.setListener(object : IBridgeListener.Stub() {
+            override fun onEvents(events: Array<Event>) = hub.ack(events.last().seq)
+        })
+        fake.sink.message(message("a", 1_000))
+        Thread.sleep(Hub.ACK_MS + 500)
+        assertEquals(0, wakes.get())
     }
 
     @Test
@@ -184,6 +249,70 @@ class HubTest {
         waitFor("connected") { hub.accountStates().single().state == AccountState.CONNECTED }
         waitFor("asleep") { fake.calls.contains("disconnect") && hub.accountStates().single().state == AccountState.SLEEPING }
         assertEquals("10000000001", hub.accountStates().single().displayName)
+        // The phone stays awake for as long as the window and letting go take, or both would wait for the screen.
+        assertTrue(awake.single() >= 200)
+    }
+
+    @Test
+    fun aNetworkNobodyLoggedInToKeepsNothingAwake() {
+        hub(paired = false).wake(null, 200)
+        assertTrue(awake.isEmpty())
+    }
+
+    @Test
+    fun aWakeWhileTheNetworkLetsGoConnectsItAgain() {
+        val hub = hub(threads = 4)
+        val letGo = CountDownLatch(1)
+        fake.letGo = letGo
+        hub.wake(FakeConnector.ID, 100)
+        waitFor("letting go") { "disconnect" in fake.calls }
+        hub.wake(FakeConnector.ID, 10_000)
+        Thread.sleep(100)
+        // Not beside the disconnect, which would take the new connection down with the old one.
+        assertEquals(listOf("connect", "disconnect"), fake.calls.toList())
+        letGo.countDown()
+        waitFor("connected again") { fake.calls.toList() == listOf("connect", "disconnect", "disconnected", "connect") }
+        waitFor("connected") { hub.accountStates().single().state == AccountState.CONNECTED }
+    }
+
+    @Test
+    fun theCatchUpWaitsForASlowConnectionAndLetsGo() {
+        var clock = 1_000_000L
+        val hub = hub { clock }
+        fake.slow = true
+        val from = clock
+        var newsAt = 0L
+        CatchUp.run(hub, { clock }, { false }) { ms ->
+            clock += ms
+            if (clock - from == 30_000L) fake.connected()
+            if (clock - from == 40_000L) {
+                newsAt = clock
+                fake.sink.message(message("a", 1_000))
+            }
+        }
+        assertEquals(CatchUp.QUIET_MS, clock - newsAt)
+        waitFor("asleep") { "disconnected" in fake.calls && hub.accountStates().single().state == AccountState.SLEEPING }
+    }
+
+    @Test
+    fun theCatchUpEndsByItselfWithoutAConnection() {
+        var clock = 1_000_000L
+        val hub = hub { clock }
+        fake.slow = true
+        val from = clock
+        CatchUp.run(hub, { clock }, { false }) { clock += it }
+        assertEquals(CatchUp.MAX_MS, clock - from)
+        waitFor("asleep") { "disconnected" in fake.calls }
+    }
+
+    @Test
+    fun aGroupStaysAGroupWhenAMessageTouchesIt() {
+        val hub = hub()
+        fake.sink.chat(GoEvents.chat(FakeConnector.ID, JSONObject("""{"id":"$CHAT","name":"Synthetic Group","group":true,"lastMs":1,"unread":0}"""), endToEnd = false))
+        fake.sink.chat(GoEvents.chat(FakeConnector.ID, JSONObject("""{"id":"$CHAT","lastMs":2,"unread":-1}"""), endToEnd = false))
+        val chat = hub.chats(FakeConnector.ID, 0, 10).single()
+        assertEquals(Chat.TYPE_GROUP, chat.type)
+        assertEquals("Synthetic Group", chat.name)
     }
 
     @Test

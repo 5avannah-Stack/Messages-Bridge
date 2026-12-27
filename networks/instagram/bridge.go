@@ -107,6 +107,10 @@ func Open(dir string, listener Listener) (*Bridge, error) {
 			c.Platform = types.Instagram
 			b.cookies = c
 			b.self, _ = strconv.ParseInt(b.meta(metaSelf), 10, 64)
+			if b.meta(metaSince) == "" {
+				// A session from before 0.1.4, which didn't keep it.
+				b.noteSince(`SELECT MAX(newest) FROM bridge_backfill`)
+			}
 		}
 	}
 	return b, nil
@@ -175,7 +179,15 @@ func (b *Bridge) LoginCookies(values string) (string, error) {
 	b.cookies, b.cli, b.self = c, cli, self
 	b.mu.Unlock()
 	b.onMailbox(mailbox)
+	b.noteSince(`SELECT MAX(activity) FROM bridge_backfill`)
 	return viewer.ID, nil
+}
+
+// noteSince keeps where the inbox stood, in Instagram's own time: what is newer in a chat never read is news.
+func (b *Bridge) noteSince(query string) {
+	var ms sql.NullInt64
+	_ = b.db.QueryRow(query).Scan(&ms)
+	b.setMeta(metaSince, strconv.FormatInt(ms.Int64, 10))
 }
 
 func loginError(err error) error {
@@ -210,13 +222,12 @@ func (b *Bridge) run(ctx context.Context, cli client) {
 		cli.SetSeqID(seq, time.Now())
 	}
 	if !cli.HasSeqID() {
-		_, mailbox, err := cli.LoadIndex(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				b.emit("state", state{State: stateOf(err), Reason: err.Error()})
-			}
+		mailbox := b.loadIndex(ctx, cli)
+		if mailbox == nil {
 			return
 		}
+		// The socket starts from here, so what came since the last connection is only in the chats' pages.
+		b.setMeta(metaGap, "1")
 		b.setMeta(metaSeqID, strconv.FormatInt(mailbox.UQSeqID, 10))
 		b.saveState(cli)
 		b.onMailbox(mailbox)
@@ -226,6 +237,38 @@ func (b *Bridge) run(ctx context.Context, cli client) {
 		cli.Connect(ctx)
 	}
 }
+
+// loadIndex loads the inbox, again after a pause when that fails, since the network may only be coming up at a wake. Nil
+// means the connection ended, Instagram ended the session, or it failed loadTries times.
+func (b *Bridge) loadIndex(ctx context.Context, cli client) *slidetypes.Mailbox {
+	for try := 0; try < loadTries; try++ {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(retryDelay(try)):
+			}
+		}
+		_, mailbox, err := cli.LoadIndex(ctx)
+		if err == nil {
+			return mailbox
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		s := state{State: stateOf(err), Reason: err.Error()}
+		b.emit("state", s)
+		if s.State == "logged_out" {
+			return nil
+		}
+	}
+	return nil
+}
+
+const loadTries = 5
+
+// retryDelay is the pause before a retry: 2, 4, 8 and 16 seconds. Tests replace it.
+var retryDelay = func(try int) time.Duration { return time.Second << try }
 
 // Disconnect closes the socket and keeps the session.
 func (b *Bridge) Disconnect() {
@@ -280,6 +323,8 @@ const (
 	metaUsername = "username"
 	metaSeqID    = "seq_id"
 	metaState    = "state"
+	metaSince    = "since" // the inbox's newest activity at the login, in ms
+	metaGap      = "gap"   // "1" from a connection without a saved position until every chat with news has been read
 )
 
 func (b *Bridge) createTables() error {

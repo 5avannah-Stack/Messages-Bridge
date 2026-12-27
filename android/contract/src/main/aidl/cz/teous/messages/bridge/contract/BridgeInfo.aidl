@@ -10,4 +10,10 @@ parcelable BridgeInfo {
     int minClientVersion;
     @nullable String appVersion;
     long appVersionCode;
+    /**
+     * Version 5. Whether the person let the bridge see the notifications of WhatsApp, Signal and Instagram, which wake it.
+     * Without it messages come only with the half-hourly catch-up. BridgeContract.notificationAccessIntent() opens
+     * Android's page for it. An older bridge leaves it false: ask contractVersion first.
+     */
+    boolean notificationAccess;
 }

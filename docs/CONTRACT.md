@@ -3,7 +3,7 @@
 Messages binds to the bridge's service and does everything through one AIDL interface, `IBridge`, and one callback,
 `IBridgeListener`. Both live in `android/contract`, with the parcelables they pass and `BridgeContract.kt`'s names and
 keys. That module is MIT-licensed and holds only interface definitions and constants, so Messages copies it unchanged
-and stays free of the bridge's GPL code. Contract version: **4**.
+and stays free of the bridge's GPL code. Contract version: **5**.
 
 It is network-agnostic and modelled loosely on mautrix bridgev2's provisioning API: networks offer login flows, a login
 walks through steps, and each network's account has a bridge state. WhatsApp, Signal and Instagram all fit it; a network
@@ -42,7 +42,7 @@ Calls block and may wait on the network, so Messages makes them off the main thr
 
 | Call | What it does |
 |---|---|
-| `info()` | Contract version, oldest supported client, app version. |
+| `info()` | Contract version, oldest supported client, app version, and from version 5 whether the bridge may see notifications (Notification access). |
 | `networks()` | The networks this build offers: id, name, login flows, capabilities, largest media. |
 | `accounts()` | One `AccountState` per network, logged in or not. |
 | `startLogin(network, flowId)` | Starts a login and returns its first step. |
@@ -116,7 +116,10 @@ Delivery:
 - **Messages on screen:** it binds, sets a listener and gets events pushed as they happen. It acks what it has stored.
 - **Messages not running:** the bridge sends `ACTION_EVENTS` to `cz.teous.messages` by package, with no extras. Messages'
   receiver binds (through its application context, or from a short job), reads `events(lastSeq, …)`, notifies, acks and
-  unbinds. The broadcast carries nothing, so a spoofed one only makes Messages look.
+  unbinds. The broadcast carries nothing, so a spoofed one only makes Messages look. It comes at most every 2 seconds;
+  what arrives in between is announced right after.
+- **Messages has a listener but doesn't read:** Android freezes an app in the background, and pushes to it wait unread. When
+  a push isn't acked within 5 seconds, or Messages dies with its listener set, `ACTION_EVENTS` follows.
 - Messages keeps the last `seq` it stored and starts every read from it, so a repeat is harmless.
 
 ## Staying connected
@@ -125,6 +128,24 @@ The bridge holds a network's connection while Messages is bound with a listener,
 the network's own app posting a notification (the bridge's notification listener), the periodic catch-up, or
 `connect()`. Then it disconnects, and the account shows `SLEEPING`. There is no permanent foreground service.
 Messages should unbind when it leaves the screen and its work is done, or the bridge stays connected.
+
+### Notification access
+
+The bridge's notification listener is what makes messages come at once, and Android lets only the person switch it on. No
+permission, no install source and no companion device replaces that tap, so connecting a network isn't finished until
+it's done. From version 5 `info().notificationAccess` says how it stands; read `contractVersion` first, since an older
+bridge leaves it false.
+
+1. After a login, and once for people already logged in, Messages opens `BridgeContract.notificationAccessIntent()`:
+   Android's page with the bridge's switch (Android 10 has only the list of all apps).
+2. While that page is up Messages asks `info()` again every second or so, and goes on by itself once it's true.
+3. Some phones refuse the switch first ("Restricted setting", on Android 16 "App was denied access"). TStore marks its
+   installs as coming from a store, which is enough where the phone lists no trusted installers
+   (`/system/etc/sysconfig/enhanced-confirmation.xml`); a phone from Android 15 up that lists some refuses apps from any
+   other. An APK opened from a browser or a file manager is refused from Android 13 up. Messages can't read which it is.
+   When the person comes back with the access still off, Messages opens `BridgeContract.bridgeSettingsIntent()`, where the
+   menu at the top right now has Allow restricted settings, and then the page from step 1 again. The menu item exists only
+   after Android has refused once.
 
 A network on standby (`setStandby`, kept across restarts until logout) stands in for the person's bridge on their own
 server, which Messages uses while it works. It ignores the listener, the network app's notifications and the catch-up,
@@ -142,5 +163,6 @@ device isn't unlinked and an ended session shows before Messages needs it. The s
   TStore uses the new one. `minClientVersion` lets the bridge send an old Messages to update.
 - Version 2 added `LoginStep.waitForUrl`. Version 3 added `setStandby`. Version 4 added
   reactions (`Message.reactions`, `react`, `TYPE_REACTION`, `CAP_REACTIONS`), `message` and `CAP_REPLIES`, which says a
-  network's sends take `replyToId`; before it, WhatsApp ignored one.
+  network's sends take `replyToId`; before it, WhatsApp ignored one. Version 5 added `BridgeInfo.notificationAccess`,
+  `BridgeContract.NOTIFICATION_LISTENER`, `notificationAccessIntent()` and `bridgeSettingsIntent()`.
 - A change lands in this repo and in Messages' copy (`android/app/src/main/aidl` and the Kotlin file) on the same day.

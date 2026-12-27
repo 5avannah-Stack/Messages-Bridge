@@ -20,7 +20,7 @@ import cz.teous.messages.bridge.contract.SendRequest;
  * network that can't do it UnsupportedOperationException. Calls may block on the network: never on the main thread.
  */
 interface IBridge {
-    const int VERSION = 4;
+    const int VERSION = 5;
 
     BridgeInfo info();
     NetworkInfo[] networks();

@@ -14,7 +14,8 @@ internal object GoEvents {
         this.network = network
         id = json.getString("id")
         name = json.text("name")
-        type = if (json.optBoolean("group")) Chat.TYPE_GROUP else Chat.TYPE_DIRECT
+        // One that only touches a chat doesn't say which it is, and the store keeps what it knows.
+        type = if (!json.has("group")) 0 else if (json.getBoolean("group")) Chat.TYPE_GROUP else Chat.TYPE_DIRECT
         phone = json.text("phone")
         handle = json.text("handle")
         lastTimeMs = json.optLong("lastMs")
