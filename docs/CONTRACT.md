@@ -139,7 +139,10 @@ bridge leaves it false.
 1. After a login, and once for people already logged in, Messages opens `BridgeContract.notificationAccessIntent()`:
    Android's page with the bridge's switch (Android 10 has only the list of all apps).
 2. While that page is up Messages asks `info()` again every second or so, and goes on by itself once it's true.
-3. Android 15 and up don't count TStore among the stores they trust, so the switch can answer "Restricted setting" first.
+3. Some phones refuse the switch first ("Restricted setting", on Android 16 "App was denied access"). TStore marks its
+   installs as coming from a store, which is enough where the phone lists no trusted installers
+   (`/system/etc/sysconfig/enhanced-confirmation.xml`); a phone from Android 15 up that lists some refuses apps from any
+   other. An APK opened from a browser or a file manager is refused from Android 13 up. Messages can't read which it is.
    When the person comes back with the access still off, Messages opens `BridgeContract.bridgeSettingsIntent()`, where the
    menu at the top right now has Allow restricted settings, and then the page from step 1 again. The menu item exists only
    after Android has refused once.
