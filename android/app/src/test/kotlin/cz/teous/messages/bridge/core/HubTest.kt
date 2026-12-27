@@ -405,7 +405,7 @@ class HubTest {
         hub.connect(FakeConnector.ID)
         waitFor("connected when asked") { fake.calls.contains("connect") }
         hub.setStandby(FakeConnector.ID, false)
-        assertFalse(hub.isStandby(FakeConnector.ID))
+        assertEquals(emptySet<String>(), hub.standby.value)
     }
 
     @Test
@@ -432,9 +432,9 @@ class HubTest {
         hub().apply { setStandby(FakeConnector.ID, true) }.close()
         hubs.clear()
         val again = hub()
-        assertTrue(again.isStandby(FakeConnector.ID))
+        assertEquals(setOf(FakeConnector.ID), again.standby.value)
         again.logout(FakeConnector.ID)
-        assertFalse(again.isStandby(FakeConnector.ID))
+        assertEquals(emptySet<String>(), again.standby.value)
     }
 
     companion object {

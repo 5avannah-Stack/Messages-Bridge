@@ -95,9 +95,9 @@ class Hub(
     private val _accounts = MutableStateFlow(slots.values.map { it.state })
     /** For the status page. */
     val accounts: StateFlow<List<AccountState>> = _accounts
-    private val _attached = MutableStateFlow(false)
-    /** Whether Messages holds a listener right now. */
-    val attached: StateFlow<Boolean> = _attached
+    private val _standby = MutableStateFlow(standing())
+    /** The networks on standby, for the status page: a network can go on it and off it with its state unchanged. */
+    val standby: StateFlow<Set<String>> = _standby
 
     init {
         // A send the process died in the middle of never finished; say so instead of leaving Messages waiting.
@@ -105,6 +105,8 @@ class Hub(
             finishSend(slot, q.localId, q.chatId, null, "interrupted")
         }
     }
+
+    private fun standing() = slots.values.filter { it.standby }.mapTo(LinkedHashSet<String>()) { it.id }
 
     val networkIds: Set<String> get() = slots.keys
     fun networks(): List<NetworkInfo> = slots.values.map { it.connector.info }
@@ -155,6 +157,7 @@ class Hub(
             slot.dir.deleteRecursively()
             log.dropNetwork(network)
             slot.open()
+            _standby.value = standing()
             setState(slot, account(network, AccountState.LOGGED_OUT))
         }
     }
@@ -208,10 +211,9 @@ class Hub(
         slot.standby = standby
         val file = File(slot.dir, STANDBY_FILE)
         if (standby) file.writeText("1") else file.delete()
+        _standby.value = standing()
         reconcile(slot)
     }
-
-    fun isStandby(network: String): Boolean = slot(network).standby
 
     fun connect(network: String) = hold(slot(network), HOLD_CONNECT_MS)
 
@@ -386,7 +388,6 @@ class Hub(
             listener = l
             l?.asBinder()?.linkToDeath(death, 0)
         }
-        _attached.value = l != null
         slots.values.forEach { reconcile(it) }
     }
 

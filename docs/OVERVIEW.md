@@ -2,7 +2,7 @@
 
 Messages Bridge runs WhatsApp, Signal and Instagram on the person's own phone and serves their chats to Messages. It has
 no inbox of its own: Messages binds to its service, logs in through it, reads chats and history from it and sends
-through it (`CONTRACT.md`). The bridge's one screen shows each network's state.
+through it (`CONTRACT.md`). The bridge's one page says in a sentence whether the chats reach Messages.
 
 ## How it fits together
 
@@ -18,8 +18,26 @@ through it (`CONTRACT.md`). The bridge's one screen shows each network's state.
   state (keys, sessions), `bridge.db` with chats, history and sends, `media/` and `outbox/`. Logging out deletes the
   folder. `events.db` beside it holds the unacked events of all networks. Nothing is backed up or moved to a new phone
   (`data_extraction_rules.xml`): the folder holds keys that would let anyone read and send as the person.
-- **The status page** (`StatusActivity`) shows each network's state, whether Messages is installed and T's, and whether
-  the notification wake is allowed, with a button to allow it. Logging in happens in Messages.
+- **The page** (`StatusActivity`, below) says whether the chats reach Messages, and leads to the one thing that's missing
+  when they don't. Logging in happens in Messages.
+
+## The page
+
+One sentence that is always true, such as "WhatsApp, Signal and Instagram reach Messages at once", with one button at the
+foot and the source code beside it (`ui/`). `answer()` works it out from the hub's accounts and standby networks, whether
+Messages is installed and T's, and the notification access; nothing else decides what the page says.
+
+- **"At once"** is said only of a network that is logged in and in no trouble, with Messages here and the access on. Without
+  the access it's "only every half hour". Networks on standby, without a connection, failing or logged out by the network
+  each get a sentence of their own beside it.
+- **One step at a time,** by what blocks first, and only then is the button white: Messages itself (from TStore, also when the
+  copy here isn't T's), a login (in Messages), the notification access.
+- **The access** opens Android's page with the bridge's switch and comes back by itself once it's on. Whoever comes back with it
+  still off, on Android 13 and up, is offered the bridge's app page, whose menu has "Allow restricted settings" when Android
+  has refused the switch, and from there the switch again (`AccessVisit`). Where Android tells the app whether it refused,
+  that decides.
+- **A name in the sentence** opens that network's card: who is logged in and how the network stands. Networks nobody has logged
+  in to stand under the sentence.
 
 ## Staying connected
 
@@ -27,7 +45,7 @@ No permanent foreground service. A network connects:
 
 - while Messages holds a listener (Messages on screen);
 - for 45 seconds from each notification the network's own app on the phone posts (`NetworkNotifications`, a notification
-  listener the person allows from Messages or on the status page), and once when Android binds the listener, for
+  listener the person allows from Messages or on the page), and once when Android binds the listener, for
   notifications that are up already. The bridge reads only which app posted, never the text;
 - for up to 90 seconds every half hour, when the phone is online (`CatchUp`, WorkManager), until every network is up and
   nothing came for 15 seconds, to catch what no notification announced;
@@ -48,8 +66,7 @@ A network Messages put on standby (`setStandby`, docs/CONTRACT.md) stands in for
 person's own server: it ignores Messages' listener, the network app's notifications and the catch-up, and connects only
 for `connect()`, a send or a read receipt, and once 24 hours after it last connected (`Hub.KEEPALIVE_MS`), so WhatsApp
 or Signal never unlinks it and an ended Instagram session shows before it's needed. The flag and the last connection
-time live in the network's folder, so they survive a restart and logout clears them. The status page says "Standing
-by while your server works".
+time live in the network's folder, so they survive a restart and logout clears them. The page says it stands by.
 
 History is fetched ahead of time, while a network is connected, never when the person scrolls (`phone-apps`, Content
 is there when a screen opens): each connection runs one short pass per network, paced, that stops when the bridge

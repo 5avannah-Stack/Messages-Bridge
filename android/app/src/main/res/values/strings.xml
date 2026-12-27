@@ -5,25 +5,66 @@
     <string name="source_url" translatable="false">https://github.com/5avannah-Stack/Messages-Bridge</string>
     <string name="licence" translatable="false">AGPL-3.0</string>
 
-    <string name="no_networks">No networks in this version</string>
-    <string name="state_logged_out">Not logged in · log in from Messages</string>
+    <!-- The page's sentence (ui/Sentence.kt): {nets} are the networks' names, {messages} is Messages, and *stars* stand
+         round what weighs most.   keeps a phrase on one line. -->
+    <plurals name="say_at_once">
+        <item quantity="one">{nets} reaches {messages} *at once*.</item>
+        <item quantity="other">{nets} reach {messages} *at once*.</item>
+    </plurals>
+    <plurals name="say_half_hour">
+        <item quantity="one">{nets} reaches {messages} *only every half hour*.</item>
+        <item quantity="other">{nets} reach {messages} *only every half hour*.</item>
+    </plurals>
+    <plurals name="say_standby">
+        <item quantity="one">{nets} *stands by* while your server works.</item>
+        <item quantity="other">{nets} *stand by* while your server works.</item>
+    </plurals>
+    <plurals name="say_lost">
+        <item quantity="one">{nets} *lost the connection* and is trying again.</item>
+        <item quantity="other">{nets} *lost the connection* and are trying again.</item>
+    </plurals>
+    <plurals name="say_failing">
+        <item quantity="one">{nets} *isn\'t working* right now.</item>
+        <item quantity="other">{nets} *aren\'t working* right now.</item>
+    </plurals>
+    <plurals name="say_logged_out">
+        <item quantity="one">*{nets} logged you out.*</item>
+        <item quantity="other">*{nets} logged you out.*</item>
+    </plurals>
+    <plurals name="say_nowhere">
+        <item quantity="one">{nets} has nowhere to go.</item>
+        <item quantity="other">{nets} have nowhere to go.</item>
+    </plurals>
+    <string name="say_all_lost">*Connection lost,* trying again.</string>
+    <string name="say_no_messages">*{messages} isn\'t installed.*</string>
+    <string name="say_foreign_messages">*This copy of {messages} isn\'t signed by its maker.*</string>
+    <string name="say_nothing">*Nothing* reaches {messages} yet.</string>
+    <string name="and">and</string>
+
+    <!-- What to do, under the sentence, and the button for it. The words for the notification access are Messages' own. -->
+    <string name="more_turn_on">Let Messages Bridge see notifications, and they come at once.</string>
+    <string name="more_allow">If Android blocked the switch, allow restricted settings for Messages Bridge first.</string>
+    <string name="more_log_in">Log in from Messages.</string>
+    <string name="more_log_in_again">Log in again from Messages.</string>
+    <string name="open_messages">Open Messages</string>
+    <string name="get_messages">Get it from TStore</string>
+    <string name="turn_on">Turn on</string>
+    <string name="allow">Allow</string>
+    <string name="source">Source code</string>
+
+    <!-- Over Android's own pages: what to do there. -->
+    <string name="access_there">Turn on Allow notification access</string>
+    <string name="access_list">Turn on Messages Bridge in this list</string>
+    <string name="allow_there">Tap ⋮ at the top, then Allow restricted settings</string>
+    <string name="no_store">TStore isn\'t on this phone</string>
+
+    <!-- A network's state, on its card. -->
+    <string name="state_logged_out">Not logged in</string>
     <string name="state_connecting">Connecting…</string>
     <string name="state_connected">Connected</string>
     <string name="state_sleeping">Asleep until news arrives</string>
     <string name="state_standby">Standing by while your server works</string>
     <string name="state_transient">Connection lost, trying again</string>
-    <string name="state_bad_credentials">Logged out by the network · log in again from Messages</string>
+    <string name="state_bad_credentials">Logged out by the network</string>
     <string name="state_error">Something went wrong</string>
-
-    <string name="messages_missing">Not installed · get it from TStore</string>
-    <string name="messages_foreign">This copy of Messages isn\'t signed by its maker, so the bridge won\'t talk to it</string>
-    <string name="messages_ready">Ready</string>
-    <string name="messages_attached">Connected</string>
-
-    <string name="wake_title">Wake on notifications</string>
-    <string name="wake_on">On</string>
-    <string name="wake_off">Off · new chats arrive only every half hour</string>
-    <string name="wake_allow">Allow</string>
-
-    <string name="source">Source code</string>
 </resources>
