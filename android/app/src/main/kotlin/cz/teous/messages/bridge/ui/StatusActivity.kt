@@ -1,12 +1,16 @@
 package cz.teous.messages.bridge.ui
 
+import android.app.AppOpsManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import androidx.core.net.toUri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -14,9 +18,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
-import cz.teous.liquid.LiquidTheme
-import cz.teous.liquid.NoirTokens
 import cz.teous.messages.bridge.R
 import cz.teous.messages.bridge.contract.BridgeContract
 import cz.teous.messages.bridge.hub
@@ -25,13 +28,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Whether Messages is here, and whether it's T's (the bridge talks only to Messages signed with his key). */
-enum class MessagesApp { Missing, Foreign, Ready }
-
-/** The bridge's one screen: each network's state, Messages, and the notification wake (docs/OVERVIEW.md). */
+/** The bridge's one page, and the ways out of it: to Messages, TStore, the source and Android's own pages (docs/OVERVIEW.md). */
 class StatusActivity : ComponentActivity() {
     private var messages by mutableStateOf(MessagesApp.Missing)
-    private var wakeGranted by mutableStateOf(false)
+    private var access by mutableStateOf(Access.Off)
+    private lateinit var visit: AccessVisit
     private var waiting: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,35 +40,89 @@ class StatusActivity : ComponentActivity() {
         // Always black, so the bars' icons are always light.
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         preferFastestRefreshRate()
+        visit = AccessVisit(
+            canRefuse = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+            open = savedInstanceState?.getString(OPEN)?.let(AccessVisit.Page::valueOf),
+            tried = savedInstanceState?.getBoolean(TRIED) ?: false,
+        )
         val hub = hub
-        setContent {
-            LiquidTheme(NoirTokens) {
-                StatusScreen(
-                    hub = hub,
-                    messages = messages,
-                    wakeGranted = wakeGranted,
-                    onAllowWake = ::allowWake,
-                    onSource = { startActivity(Intent(Intent.ACTION_VIEW, getString(R.string.source_url).toUri())) },
-                )
-            }
-        }
+        val actions = StatusActions(
+            openMessages = { packageManager.getLaunchIntentForPackage(BridgeContract.MESSAGES_PACKAGE)?.let(::startActivity) },
+            openStore = ::openStore,
+            turnOn = { show(AccessVisit.Page.Switch) },
+            allow = { show(AccessVisit.Page.AppInfo) },
+            source = ::openSource,
+        )
+        setContent { StatusScreen(hub, messages, access, actions) }
     }
 
-    // Both can change in Settings or TStore while the page is away.
+    // All of it can change in Settings or TStore while the page is away.
     override fun onResume() {
         super.onResume()
+        waiting?.cancel()
         messages = messagesApp(this)
-        wakeGranted = NetworkNotifications.granted(this)
+        val granted = NetworkNotifications.granted(this)
+        val refused = refused()
+        val next = visit.back(granted, refused)
+        access = visit.access(granted, refused)
+        next?.let(::show)
     }
 
-    /** Opens Android's page for the notification access, and comes back by itself once it's on. */
-    private fun allowWake() {
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(OPEN, visit.open?.name)
+        outState.putBoolean(TRIED, visit.tried)
+    }
+
+    /** Opens one of Android's pages with a word on what to do there, and comes back by itself once the access is on. */
+    private fun show(page: AccessVisit.Page) {
+        visit.open = page
+        val (intent, said) = when (page) {
+            AccessVisit.Page.AppInfo -> BridgeContract.bridgeSettingsIntent() to R.string.allow_there
+            AccessVisit.Page.Switch -> BridgeContract.notificationAccessIntent() to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) R.string.access_there else R.string.access_list
+        }
         @Suppress("DEPRECATION")
-        startActivityForResult(BridgeContract.notificationAccessIntent(), ACCESS)
+        try {
+            startActivityForResult(intent, ACCESS)
+        } catch (_: ActivityNotFoundException) {
+            // A phone without the switch's own page has the list.
+            startActivityForResult(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), ACCESS)
+        }
+        Toast.makeText(this, said, Toast.LENGTH_LONG).show()
         waiting?.cancel()
         waiting = lifecycleScope.launch {
             while (!NetworkNotifications.granted(this@StatusActivity)) delay(500)
             finishActivity(ACCESS)
+        }
+    }
+
+    /** Whether Android has refused the switch, or null: many Androids don't let an app read it about itself. */
+    private fun refused(): Boolean? = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) false else try {
+        when (getSystemService(AppOpsManager::class.java).unsafeCheckOpNoThrow(RESTRICTED_SETTINGS, Process.myUid(), packageName)) {
+            AppOpsManager.MODE_ALLOWED -> false
+            AppOpsManager.MODE_IGNORED, AppOpsManager.MODE_ERRORED -> true
+            else -> null
+        }
+    } catch (_: IllegalArgumentException) {
+        null // An Android without the op.
+    } catch (_: SecurityException) {
+        null
+    }
+
+    /** Messages' page in TStore. */
+    private fun openStore() {
+        val store = packageManager.getLaunchIntentForPackage(TSTORE)
+        if (store == null) Toast.makeText(this, R.string.no_store, Toast.LENGTH_LONG).show()
+        else startActivity(store.putExtra("$TSTORE.PATH", "/apps/messages"))
+    }
+
+    private fun openSource() {
+        val url = getString(R.string.source_url)
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+        } catch (_: ActivityNotFoundException) {
+            // No browser: the address can at least be read.
+            Toast.makeText(this, url, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -84,6 +139,10 @@ class StatusActivity : ComponentActivity() {
 
     companion object {
         private const val ACCESS = 1
+        private const val OPEN = "open"
+        private const val TRIED = "tried"
+        private const val TSTORE = "cz.teous.tstore"
+        private const val RESTRICTED_SETTINGS = "android:access_restricted_settings"
 
         fun messagesApp(context: Context): MessagesApp {
             val pm = context.packageManager

@@ -1,24 +1,74 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="no_networks">Tahle verze nemá žádnou síť</string>
-    <string name="state_logged_out">Nepřihlášeno · přihlas se v Messages</string>
+    <plurals name="say_at_once">
+        <item quantity="one">{nets} chodí do {messages} *hned*.</item>
+        <item quantity="few">{nets} chodí do {messages} *hned*.</item>
+        <item quantity="many">{nets} chodí do {messages} *hned*.</item>
+        <item quantity="other">{nets} chodí do {messages} *hned*.</item>
+    </plurals>
+    <plurals name="say_half_hour">
+        <item quantity="one">{nets} chodí do {messages} *jen každou půlhodinu*.</item>
+        <item quantity="few">{nets} chodí do {messages} *jen každou půlhodinu*.</item>
+        <item quantity="many">{nets} chodí do {messages} *jen každou půlhodinu*.</item>
+        <item quantity="other">{nets} chodí do {messages} *jen každou půlhodinu*.</item>
+    </plurals>
+    <plurals name="say_standby">
+        <item quantity="one">{nets} je *v záloze*, dokud funguje tvůj server.</item>
+        <item quantity="few">{nets} jsou *v záloze*, dokud funguje tvůj server.</item>
+        <item quantity="many">{nets} jsou *v záloze*, dokud funguje tvůj server.</item>
+        <item quantity="other">{nets} jsou *v záloze*, dokud funguje tvůj server.</item>
+    </plurals>
+    <plurals name="say_lost">
+        <item quantity="one">{nets} *ztratil spojení* a zkouší to znovu.</item>
+        <item quantity="few">{nets} *ztratily spojení* a zkouší to znovu.</item>
+        <item quantity="many">{nets} *ztratily spojení* a zkouší to znovu.</item>
+        <item quantity="other">{nets} *ztratily spojení* a zkouší to znovu.</item>
+    </plurals>
+    <plurals name="say_failing">
+        <item quantity="one">{nets} teď *nefunguje*.</item>
+        <item quantity="few">{nets} teď *nefungují*.</item>
+        <item quantity="many">{nets} teď *nefungují*.</item>
+        <item quantity="other">{nets} teď *nefungují*.</item>
+    </plurals>
+    <plurals name="say_logged_out">
+        <item quantity="one">*{nets} tě odhlásil.*</item>
+        <item quantity="few">*{nets} tě odhlásily.*</item>
+        <item quantity="many">*{nets} tě odhlásily.*</item>
+        <item quantity="other">*{nets} tě odhlásily.*</item>
+    </plurals>
+    <plurals name="say_nowhere">
+        <item quantity="one">{nets} nemá kam chodit.</item>
+        <item quantity="few">{nets} nemají kam chodit.</item>
+        <item quantity="many">{nets} nemají kam chodit.</item>
+        <item quantity="other">{nets} nemají kam chodit.</item>
+    </plurals>
+    <string name="say_all_lost">*Spojení se ztratilo,* zkouším to znovu.</string>
+    <string name="say_no_messages">*{messages} není nainstalované.*</string>
+    <string name="say_foreign_messages">*Tahle kopie {messages} není podepsaná autorem.*</string>
+    <string name="say_nothing">Do {messages} zatím *nic nechodí*.</string>
+    <string name="and">a</string>
+
+    <string name="more_turn_on">Povol Messages Bridge vidět oznámení a budou chodit hned.</string>
+    <string name="more_allow">Pokud Android přepínač zablokoval, nejdřív pro Messages Bridge povol omezená nastavení.</string>
+    <string name="more_log_in">Přihlas se v Messages.</string>
+    <string name="more_log_in_again">Přihlas se znovu v Messages.</string>
+    <string name="open_messages">Otevřít Messages</string>
+    <string name="get_messages">Stáhnout z TStore</string>
+    <string name="turn_on">Zapnout</string>
+    <string name="allow">Povolit</string>
+    <string name="source">Zdrojový kód</string>
+
+    <string name="access_there">Zapni Povolit přístup k oznámením</string>
+    <string name="access_list">V tomhle seznamu zapni Messages Bridge</string>
+    <string name="allow_there">Nahoře klepni na ⋮ a pak na Povolit omezená nastavení</string>
+    <string name="no_store">TStore v tomhle telefonu není</string>
+
+    <string name="state_logged_out">Nepřihlášeno</string>
     <string name="state_connecting">Připojuji…</string>
     <string name="state_connected">Připojeno</string>
     <string name="state_sleeping">Spí, dokud nepřijde zpráva</string>
     <string name="state_standby">V záloze, dokud funguje tvůj server</string>
     <string name="state_transient">Spojení se ztratilo, zkouším to znovu</string>
-    <string name="state_bad_credentials">Síť tě odhlásila · přihlas se znovu v Messages</string>
+    <string name="state_bad_credentials">Síť tě odhlásila</string>
     <string name="state_error">Něco se pokazilo</string>
-
-    <string name="messages_missing">Není nainstalované · stáhni si ho z TStore</string>
-    <string name="messages_foreign">Tahle kopie Messages není podepsaná autorem, takže s ní most mluvit nebude</string>
-    <string name="messages_ready">Připraveno</string>
-    <string name="messages_attached">Připojeno</string>
-
-    <string name="wake_title">Probouzení oznámeními</string>
-    <string name="wake_on">Zapnuto</string>
-    <string name="wake_off">Vypnuto · nové zprávy dorazí jen každou půlhodinu</string>
-    <string name="wake_allow">Povolit</string>
-
-    <string name="source">Zdrojový kód</string>
 </resources>

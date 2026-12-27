@@ -21,6 +21,10 @@ Latest release: 0.1.0 (beta).
 - Messages can see whether the bridge may read notifications, and open Android's page for it. Contract version 5
   (`BridgeInfo.notificationAccess`).
 - Version 0.1.4.
+- A new page (0.1.5): one sentence that says whether the chats reach Messages, with one button for what is missing: Messages
+  from TStore, a login, or the notification access. A name in the sentence opens that network's card.
+- When Android blocks the notification access, the page leads through "Allow restricted settings" and back to the switch.
+- The page shows a network going on standby, or off it, right away.
 - New: Messages Standby for computers (0.2.0, beta). A small helper program that ConTacts desktop runs, so a Windows
   or Mac computer can stand in for WhatsApp and Signal when T's server can't be reached. It links as its own device by
   QR code, keeps chats and history on the computer and connects only when needed while on standby.

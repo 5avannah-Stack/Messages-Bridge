@@ -4,7 +4,7 @@ An Android app that runs WhatsApp, Signal and Instagram on your own phone and ha
 [Messages](https://github.com/5avannah-Stack/Messages), so they sit in one inbox with your texts. Nothing goes through
 anyone's server: the bridge talks to each network straight from the phone, the way a linked device or a web client does.
 
-Messages shows everything; this app has only a status page. Install both from TStore.
+Messages shows everything; this app has only a page that says whether they arrive. Install both from TStore.
 
 ## Why a separate app
 
@@ -17,7 +17,7 @@ through a small bound service (`docs/CONTRACT.md`). Only interface definitions c
 | Path | What |
 |---|---|
 | `android/contract` | The contract: AIDL interfaces, parcelables and constants. Messages copies this module. |
-| `android/app` | The bridge app: the service, per-network storage, the wake strategy and the status page. |
+| `android/app` | The bridge app: the service, per-network storage, the wake strategy and the page. |
 | `networks` | The Go module bound into the app with gomobile: `whatsapp` on whatsmeow, `signalbridge` on mautrix-signal's signalmeow, `instagram` on mautrix-meta's instameow, and `libsignal.sh`, which builds Signal's Rust library. `standby` and `cmd/messages-standby` are the desktop helper (`docs/DESKTOP.md`). |
 | `docs` | `CONTRACT.md`, `OVERVIEW.md`, `DECISIONS.md`, `CFLS.md`, `DESKTOP.md`. |
 

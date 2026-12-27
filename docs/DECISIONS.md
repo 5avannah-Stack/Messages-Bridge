@@ -5,6 +5,8 @@
 1. **A separate, open-source app** (Messages DECISIONS 39). WhatsApp, Signal and Instagram run on the person's phone in Messages Bridge, published under AGPL-3.0 at `github.com/5avannah-Stack/Messages-Bridge`, because their libraries are GPL-3.0 or AGPL-3.0 and bundling them would open Messages' source. Messages stays closed, keeps every screen and talks to this app on the phone. Telegram stays inside Messages on TDLib. T's own chats run on his server's bridges; this app is for everyone else, and is T's standby when his server is down.
 2. **Installed with Messages.** TStore lists it in the same folder as Messages; people install both.
 3. **The contract** (`CONTRACT.md`). Messages binds one AIDL service, network-agnostic and modelled on bridgev2's provisioning, with stored events that survive either app being killed. Messages is trusted by its signing certificate: a `knownSigner` permission on API 31 and up, and a check in code on every call on all versions.
+4. **One sentence.** The app's page is one true sentence about whether the chats reach Messages, and it changes when something
+   is wrong (`OVERVIEW.md`, The page). It has no dock, since there is nothing to switch between.
 
 ## Open
 
@@ -17,7 +19,9 @@
 - `android/contract` is MIT, not AGPL, so Messages can copy it without its source opening; it holds only interfaces and constants.
 - Package `cz.teous.messages.bridge`, `minSdk` 29, with its own signing key.
 - One branch, `main`, and full releases, since Messages' betas don't need a bridge beta yet.
-- Noir, as Messages.
+- Next's phone look, as Messages. Next is a private kit without an open licence, so it isn't in this repo: the page draws the
+  few pieces it needs itself (`ui/Look.kt`: the movement, sizes, colours and the light on a surface's edge), under the
+  AGPL like the rest of the app.
 - WhatsApp's store uses modernc's pure-Go SQLite, which builds and tests the same everywhere; mattn's cgo SQLite is smaller (about 0.9 MB) and stays a build tag (`cgosqlite`) until its tests run on the PC.
 - Media from history isn't downloaded, on any network; only live media is.
 - **History ahead of time** (`phone-apps`, Content is there when a screen opens). Each network's history is fetched in
