@@ -4,6 +4,7 @@ package cz.teous.messages.bridge.contract
 import android.os.Parcel
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,6 +64,24 @@ class ParcelTest {
         assertEquals("Synthetic Friend", back.name)
         assertEquals(42, p.readInt())
         p.recycle()
+    }
+
+    // A bridge from before version 5 doesn't send the field, so Messages asks contractVersion before it believes it.
+    @Test
+    fun anOlderBridgeSaysNothingOfNotificationAccess() {
+        val p = Parcel.obtain()
+        BridgeInfo().apply { contractVersion = 4; appVersionCode = 4; notificationAccess = true }.writeToParcel(p, 0)
+        val end = p.dataPosition()
+        p.setDataPosition(0)
+        val size = p.readInt()
+        p.setDataPosition(0)
+        p.writeInt(size - 4)
+        p.setDataSize(end - 4)
+        p.setDataPosition(0)
+        val back = BridgeInfo.CREATOR.createFromParcel(p)
+        p.recycle()
+        assertEquals(4, back.appVersionCode)
+        assertFalse(back.notificationAccess)
     }
 
     @Test

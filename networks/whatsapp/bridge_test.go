@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,6 +114,42 @@ func TestOpenCreatesAnUnpairedStore(t *testing.T) {
 	}
 	if err := b.Connect(); !errors.Is(err, ErrNotPaired) {
 		t.Fatalf("Connect without a device = %v", err)
+	}
+}
+
+// offline is a network that isn't there.
+type offline struct{ tries atomic.Int32 }
+
+func (o *offline) RoundTrip(*http.Request) (*http.Response, error) {
+	o.tries.Add(1)
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("synthetic: no network")}
+}
+
+// A wake can come before the phone's network is up, and WhatsApp tells of a message only once.
+func TestTheFirstConnectionIsTriedAgain(t *testing.T) {
+	b, r, _ := open(t)
+	pairOffline(t, b)
+	o := &offline{}
+	b.cli.SetWebsocketHTTPClient(&http.Client{Transport: o})
+	if err := b.Connect(); err != nil {
+		t.Fatalf("a connection that is tried again isn't a failure: %v", err)
+	}
+	var s state
+	r.nextOf(t, "state", &s)
+	if s.State != "disconnected" {
+		t.Fatalf("state %+v", s)
+	}
+	for until := time.Now().Add(5 * time.Second); o.tries.Load() < 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("never tried again")
+		}
+	}
+	// Letting go ends the tries; the next is due 2 seconds after the last.
+	b.Disconnect()
+	tried := o.tries.Load()
+	time.Sleep(2500 * time.Millisecond)
+	if o.tries.Load() != tried {
+		t.Fatal("tried again after the disconnect")
 	}
 }
 

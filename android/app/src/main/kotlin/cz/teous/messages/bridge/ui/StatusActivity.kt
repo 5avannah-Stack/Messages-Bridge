@@ -1,6 +1,5 @@
 package cz.teous.messages.bridge.ui
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,7 +7,6 @@ import android.graphics.Color
 import androidx.core.net.toUri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -16,12 +14,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import cz.teous.liquid.LiquidTheme
 import cz.teous.liquid.NoirTokens
 import cz.teous.messages.bridge.R
 import cz.teous.messages.bridge.contract.BridgeContract
 import cz.teous.messages.bridge.hub
 import cz.teous.messages.bridge.wake.NetworkNotifications
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Whether Messages is here, and whether it's T's (the bridge talks only to Messages signed with his key). */
 enum class MessagesApp { Missing, Foreign, Ready }
@@ -30,6 +32,7 @@ enum class MessagesApp { Missing, Foreign, Ready }
 class StatusActivity : ComponentActivity() {
     private var messages by mutableStateOf(MessagesApp.Missing)
     private var wakeGranted by mutableStateOf(false)
+    private var waiting: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,7 +46,7 @@ class StatusActivity : ComponentActivity() {
                     hub = hub,
                     messages = messages,
                     wakeGranted = wakeGranted,
-                    onAllowWake = ::openWakeSettings,
+                    onAllowWake = ::allowWake,
                     onSource = { startActivity(Intent(Intent.ACTION_VIEW, getString(R.string.source_url).toUri())) },
                 )
             }
@@ -57,15 +60,15 @@ class StatusActivity : ComponentActivity() {
         wakeGranted = NetworkNotifications.granted(this)
     }
 
-    private fun openWakeSettings() {
-        val me = ComponentName(this, NetworkNotifications::class.java)
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
-                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, me.flattenToString())
-        } else {
-            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+    /** Opens Android's page for the notification access, and comes back by itself once it's on. */
+    private fun allowWake() {
+        @Suppress("DEPRECATION")
+        startActivityForResult(BridgeContract.notificationAccessIntent(), ACCESS)
+        waiting?.cancel()
+        waiting = lifecycleScope.launch {
+            while (!NetworkNotifications.granted(this@StatusActivity)) delay(500)
+            finishActivity(ACCESS)
         }
-        startActivity(intent)
     }
 
     /** Every animation at the screen's fastest rate (phone-apps android.md, Refresh rate). */
@@ -80,6 +83,8 @@ class StatusActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val ACCESS = 1
+
         fun messagesApp(context: Context): MessagesApp {
             val pm = context.packageManager
             try {

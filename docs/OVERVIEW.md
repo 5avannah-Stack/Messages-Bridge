@@ -26,13 +26,23 @@ through it (`CONTRACT.md`). The bridge's one screen shows each network's state.
 No permanent foreground service. A network connects:
 
 - while Messages holds a listener (Messages on screen);
-- for 45 seconds when the network's own app on the phone posts a notification (`NetworkNotifications`, a notification
-  listener the person allows on the status page). The bridge reads only which app posted, never the text;
-- for up to 90 seconds every half hour, when the phone is online (`CatchUp`, WorkManager), until the networks go quiet,
-  to catch what no notification announced;
+- for 45 seconds from each notification the network's own app on the phone posts (`NetworkNotifications`, a notification
+  listener the person allows from Messages or on the status page), and once when Android binds the listener, for
+  notifications that are up already. The bridge reads only which app posted, never the text;
+- for up to 90 seconds every half hour, when the phone is online (`CatchUp`, WorkManager), until every network is up and
+  nothing came for 15 seconds, to catch what no notification announced;
 - for a minute after `connect()`, a send or a read receipt, and five minutes after a login (history sync).
 
 Otherwise it disconnects and shows as asleep. Muted chats wait for the catch-up.
+
+The phone stays awake for each of these windows (a wake lock that ends by itself). Without it a phone in a pocket suspends
+seconds after the notification, hears nothing, and resumes later with a dead socket that still counts as connected. A
+network's connects and disconnects run one after the other, and a first connection that fails is tried again for as long as
+the window lasts. A message on its way when a window ends isn't lost: WhatsApp and Signal keep it until it's
+acknowledged, and Instagram replays from the saved position, so it comes with the next window.
+
+Messages is told of new events by its listener or by a broadcast (docs/CONTRACT.md, Events), at most every 2 seconds, and
+what falls in between is announced right after.
 
 A network Messages put on standby (`setStandby`, docs/CONTRACT.md) stands in for the same account's bridge on the
 person's own server: it ignores Messages' listener, the network app's notifications and the catch-up, and connects only
@@ -124,6 +134,12 @@ encrypted: Meta removed the opt-in encryption on 8 May 2026, so the chats show a
   newest message here gets its newest page, then the 10 most recent get older pages until each holds 100 messages, as
   Messages' server bridge keeps. Requests go one at a time, 2 to 5 seconds apart at random. Media in history isn't
   downloaded.
+- **News in those pages:** the socket replays what came during a sleep, except when Instagram asks for a resnapshot or the
+  saved position is over a day old; it then starts from now, and the missed messages are only in the chats' pages. So a
+  message in a chat's newest page that is newer than what the bridge has, and than what the person has read elsewhere, is
+  reported live, with its media, and pages are read back until they meet what the bridge has, at most 100 messages. In a
+  chat never read before, that is what is newer than the inbox was at the login. WhatsApp and Signal need nothing like it:
+  their servers keep each message for a linked device until it's delivered, and history sync brings only older ones.
 - **Receiving:** text, photos, videos, voice notes, GIFs and stickers, and replies' targets. An album shows its first
   photo or video with a line saying how many more. View-once photos and videos stay in Instagram; shared posts, reels
   and links show as a line with their title and link. Reactions come live and with

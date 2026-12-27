@@ -8,6 +8,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import cz.teous.messages.bridge.core.Hub
 import cz.teous.messages.bridge.hub
 import java.util.concurrent.TimeUnit
 
@@ -17,24 +18,35 @@ import java.util.concurrent.TimeUnit
  */
 class CatchUp(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
-        val hub = applicationContext.hub
-        val start = System.currentTimeMillis()
-        hub.wake(null, MAX_MS)
-        // Quiet means nothing new for QUIET_MS, but give the connection MIN_MS to come up and start talking first.
-        while (true) {
-            Thread.sleep(1_000)
-            val t = System.currentTimeMillis()
-            if (t - start >= MAX_MS) break
-            if (t - start >= MIN_MS && t - maxOf(hub.lastActivity, start) >= QUIET_MS) break
-        }
+        run(applicationContext.hub, System::currentTimeMillis, ::isStopped, Thread::sleep)
         return Result.success()
     }
 
     companion object {
         private const val NAME = "catch-up"
-        private const val MIN_MS = 15_000L
-        private const val QUIET_MS = 10_000L
-        private const val MAX_MS = 90_000L
+
+        /** Longer than the pause between two of Instagram's pages, five seconds, with a slow answer on top. */
+        const val QUIET_MS = 15_000L
+        const val MAX_MS = 90_000L
+
+        /**
+         * One catch-up. Quiet counts only once every network is up, since a slow connection says nothing meanwhile, and
+         * it lets go at the end: this job is what keeps the phone awake.
+         */
+        fun run(hub: Hub, now: () -> Long, stopped: () -> Boolean, pause: (Long) -> Unit) {
+            if (!hub.startCatchUp()) return
+            try {
+                val start = now()
+                var up = start
+                while (!stopped() && now() - start < MAX_MS) {
+                    pause(1_000)
+                    if (hub.comingUp) up = now()
+                    if (now() - maxOf(up, hub.lastActivity) >= QUIET_MS) break
+                }
+            } finally {
+                hub.endCatchUp()
+            }
+        }
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<CatchUp>(30, TimeUnit.MINUTES)

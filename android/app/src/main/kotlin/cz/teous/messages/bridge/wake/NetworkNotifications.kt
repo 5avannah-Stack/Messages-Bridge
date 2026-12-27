@@ -14,10 +14,18 @@ import cz.teous.messages.bridge.hub
  * the notification's text. Muted chats post nothing and wait for the catch-up.
  */
 class NetworkNotifications : NotificationListenerService() {
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
+    override fun onNotificationPosted(sbn: StatusBarNotification) = wake(setOf(sbn.packageName))
+
+    /**
+     * Notifications can be up already: the access was only now given, the phone restarted, or the bridge was updated or
+     * killed meanwhile.
+     */
+    override fun onListenerConnected() = wake(activeNotifications.orEmpty().mapTo(HashSet()) { it.packageName })
+
+    private fun wake(posted: Set<String>) {
         val hub = applicationContext.hub
         for ((network, packages) in hub.wakePackages()) {
-            if (sbn.packageName in packages) hub.wake(network, WAKE_MS)
+            if (packages.any { it in posted }) hub.wake(network, WAKE_MS)
         }
     }
 

@@ -45,6 +45,13 @@ type chat struct {
 	Unread int    `json:"unread"`
 }
 
+// touched is a chat whose activity changed and nothing else: it doesn't say whether it's a group.
+type touched struct {
+	ID     string `json:"id"`
+	LastMs int64  `json:"lastMs"`
+	Unread int    `json:"unread"`
+}
+
 // message's Kind is "text", "image", "video", "voice", "sticker" or "other". Media arrives later as a "media" event
 // with the same ID.
 type message struct {
@@ -201,12 +208,22 @@ func (b *Bridge) onMessage(ctx context.Context, threadID string, msg *slidetypes
 		}
 		cancel()
 	}
-	m.Media = url != ""
 	b.setLastMessage(threadID, m.ID)
-	b.noteNewest(threadID, m.Timestamp)
-	b.emit("chat", chat{ID: threadID, LastMs: m.Timestamp, Unread: -1})
+	if b.meta(metaGap) == "" {
+		b.noteNewest(threadID, m.Timestamp)
+	} else {
+		// Messages before this one may be missing, so the chat still counts as unread by backfill.go.
+		b.noteActivity(threadID, m.Timestamp)
+	}
+	b.emit("chat", touched{ID: threadID, LastMs: m.Timestamp, Unread: -1})
+	b.emitLive(m, url)
+}
+
+// emitLive reports a message that is news, and downloads its media.
+func (b *Bridge) emitLive(m message, url string) {
+	m.Media = url != ""
 	b.emit("message", m)
-	if url != "" {
+	if m.Media {
 		go b.fetchMedia(m, url)
 	}
 }
@@ -353,6 +370,10 @@ func (b *Bridge) onThread(t *slidetypes.ThreadInfo) {
 	_, _ = b.db.Exec(`INSERT INTO bridge_thread (id, long_id, key) VALUES (?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET long_id = excluded.long_id, key = excluded.key`, t.ID, t.ThreadID, t.ThreadKey)
 	b.noteActivity(t.ID, t.LastActivityTimestampMS.UnixMilli())
+	b.emit("chat", chatOf(t))
+}
+
+func chatOf(t *slidetypes.ThreadInfo) chat {
 	c := chat{ID: t.ID, Group: t.IsGroup || len(t.Users) > 1, LastMs: t.LastActivityTimestampMS.UnixMilli(), Unread: -1}
 	if c.Group {
 		c.Name = t.ThreadTitle
@@ -365,7 +386,7 @@ func (b *Bridge) onThread(t *slidetypes.ThreadInfo) {
 	if t.MarkedAsUnread {
 		c.Unread = 1
 	}
-	b.emit("chat", c)
+	return c
 }
 
 type threadIDs struct {

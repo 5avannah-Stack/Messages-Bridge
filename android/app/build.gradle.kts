@@ -20,8 +20,8 @@ android {
         // 29 is the default for T's apps (`phone-apps`). Newer APIs sit behind `Build.VERSION.SDK_INT` checks.
         minSdk = 29
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
     }
 
     signingConfigs {

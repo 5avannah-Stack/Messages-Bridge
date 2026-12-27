@@ -7,6 +7,8 @@ import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
 import java.io.File
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** A network that talks to nobody: tests drive it through [sink] and read what the hub asked of it. */
 class FakeConnector(val dir: File, val sink: ConnectorSink) : Connector {
@@ -22,6 +24,12 @@ class FakeConnector(val dir: File, val sink: ConnectorSink) : Connector {
     val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
     val sent: MutableList<Pair<Outgoing, ByteArray?>> = Collections.synchronizedList(mutableListOf())
     var failSend = false
+
+    /** Connecting takes until the test says so. */
+    @Volatile var slow = false
+
+    /** Disconnecting takes until the test opens it. */
+    @Volatile var letGo: CountDownLatch? = null
 
     override fun startLogin(flowId: String, loginId: String) = LoginStep().apply {
         type = LoginStep.TYPE_DISPLAY
@@ -40,11 +48,15 @@ class FakeConnector(val dir: File, val sink: ConnectorSink) : Connector {
 
     override fun connect() {
         calls += "connect"
-        sink.state(AccountState().apply { state = AccountState.CONNECTED; displayName = "10000000001" })
+        if (!slow) connected()
     }
+
+    fun connected() = sink.state(AccountState().apply { state = AccountState.CONNECTED; displayName = "10000000001" })
 
     override fun disconnect() {
         calls += "disconnect"
+        letGo?.await(5, TimeUnit.SECONDS)
+        calls += "disconnected"
         sink.state(AccountState().apply { state = AccountState.TRANSIENT_DISCONNECT })
     }
 

@@ -15,6 +15,9 @@ import cz.teous.messages.bridge.contract.NetworkInfo
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.contract.SendResult
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -42,6 +45,8 @@ class Hub(
     private val timer: ScheduledExecutorService,
     /** Tells Messages events wait, when no listener is set. */
     private val wakeMessages: () -> Unit,
+    /** Keeps the phone from suspending for this long, as many at once as it likes. */
+    private val stayAwake: (Long) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private inner class Slot(val id: String, val factory: ConnectorFactory) {
@@ -52,6 +57,14 @@ class Hub(
         @Volatile var holdUntil = 0L
         @Volatile var loginId: String? = null
         @Volatile var wantDisconnect = false
+        /** The catch-up wants it (CatchUp). */
+        @Volatile var catchingUp = false
+        /**
+         * Connecting and letting go, one at a time and in order: a wake can come while the network still lets go, and a
+         * connect beside that would go down with the old connection, with nothing to bring it up again.
+         */
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val link: Executor = work.asCoroutineDispatcher().limitedParallelism(1).asExecutor()
         /** On standby for Messages' server bridge (setStandby). Kept in the network's folder, so logout clears it. */
         @Volatile var standby = false
         /** When the network last connected, for standby's daily connection. */
@@ -74,6 +87,9 @@ class Hub(
     private val outgoing = ArrayList<Event>()
     private var flushScheduled = false
     private var lastWakeMs = 0L
+    private var wakeScheduled = false
+    private var lastPushed = 0L
+    private var ackCheckScheduled = false
     @Volatile private var lastActivityMs = 0L
 
     private val _accounts = MutableStateFlow(slots.values.map { it.state })
@@ -152,8 +168,35 @@ class Hub(
      */
     fun wake(network: String?, ms: Long) {
         val targets = if (network == null) slots.values else listOf(slot(network))
-        targets.filter { !it.standby || now() - it.lastUpMs >= KEEPALIVE_MS }.forEach { hold(it, ms) }
+        targets.filter(::due).forEach { hold(it, ms) }
     }
+
+    private fun due(slot: Slot) = !slot.standby || now() - slot.lastUpMs >= KEEPALIVE_MS
+
+    /** Connects every network for the catch-up, until [endCatchUp]. False when there is none to connect. */
+    fun startCatchUp(): Boolean {
+        val targets = slots.values.filter { due(it) && canConnect(it) }
+        targets.forEach {
+            it.catchingUp = true
+            reconcile(it)
+        }
+        return targets.isNotEmpty()
+    }
+
+    /** Whether a network the catch-up waits for hasn't come up yet. */
+    val comingUp: Boolean
+        get() = slots.values.any { it.catchingUp && (it.state.state == AccountState.CONNECTING || it.state.state == AccountState.TRANSIENT_DISCONNECT) }
+
+    fun endCatchUp() {
+        // Letting go outlasts the catch-up's own job, which keeps the phone awake until now.
+        stayAwake(LET_GO_MS)
+        slots.values.filter { it.catchingUp }.forEach {
+            it.catchingUp = false
+            reconcile(it)
+        }
+    }
+
+    private fun canConnect(slot: Slot) = slot.connector.isLoggedIn && slot.state.state != AccountState.BAD_CREDENTIALS
 
     /**
      * Puts [network] on standby or takes it off (docs/CONTRACT.md, Standby). Messages does this for its person's server
@@ -172,8 +215,14 @@ class Hub(
 
     fun connect(network: String) = hold(slot(network), HOLD_CONNECT_MS)
 
+    /**
+     * Keeps [slot] connected for [ms], and the phone awake with it. Suspended, the phone would hear nothing, and the
+     * window would end only once somebody turned the screen on: the socket is dead by then, but still counts as
+     * connected, so the next notification would wait on it for nothing.
+     */
     private fun hold(slot: Slot, ms: Long) {
         slot.holdUntil = maxOf(slot.holdUntil, now() + ms)
+        if (canConnect(slot)) stayAwake(ms + LET_GO_MS)
         reconcile(slot)
         timer.schedule({ reconcile(slot) }, ms + 50, TimeUnit.MILLISECONDS)
     }
@@ -181,14 +230,14 @@ class Hub(
     /** Connects or lets go, by what wants the network now. A login in progress runs its own connection. */
     private fun reconcile(slot: Slot) {
         if (slot.loginId != null || !slot.connector.isLoggedIn) return
-        val wanted = (listener != null && !slot.standby) || now() < slot.holdUntil
+        val wanted = (listener != null && !slot.standby) || slot.catchingUp || now() < slot.holdUntil
         val s = slot.state.state
         val up = s == AccountState.CONNECTED || s == AccountState.CONNECTING || s == AccountState.TRANSIENT_DISCONNECT
         when {
             wanted && !up && s != AccountState.BAD_CREDENTIALS -> {
                 slot.wantDisconnect = false
                 setState(slot, account(slot.id, AccountState.CONNECTING, slot.state))
-                work.execute {
+                slot.link.execute {
                     try {
                         slot.connector.connect()
                     } catch (e: Exception) {
@@ -199,7 +248,7 @@ class Hub(
             }
             !wanted && up -> {
                 slot.wantDisconnect = true
-                work.execute { slot.connector.disconnect() }
+                slot.link.execute { slot.connector.disconnect() }
                 setState(slot, account(slot.id, AccountState.SLEEPING, slot.state))
             }
         }
@@ -341,7 +390,13 @@ class Hub(
         slots.values.forEach { reconcile(it) }
     }
 
-    private val death = android.os.IBinder.DeathRecipient { setListener(null) }
+    private val death = android.os.IBinder.DeathRecipient { listenerDied() }
+
+    /** Messages died with its listener set. What it hadn't acked waits, so it's woken for that. */
+    private fun listenerDied() {
+        setListener(null)
+        queue(null)
+    }
 
     fun events(afterSeq: Long, limit: Int): List<Event> = log.after(afterSeq, limit.coerceIn(1, MAX_PAGE)).mapNotNull(::materialize)
 
@@ -410,19 +465,60 @@ class Hub(
             listener to batch
         }
         if (l == null) {
-            val t = now()
-            if (log.pending() > 0 && t - lastWakeMs >= WAKE_GAP_MS) {
-                lastWakeMs = t
-                wakeMessages()
-            }
+            if (log.pending() > 0) announce()
             return
         }
         try {
             batch.chunked(PUSH_BATCH).forEach { l.onEvents(it.toTypedArray()) }
         } catch (e: RemoteException) {
-            // Messages died; its events stay stored for the next time it reads.
-            setListener(null)
+            listenerDied()
+            return
         }
+        batch.lastOrNull { it.seq > 0 }?.let { checkRead(it.seq) }
+    }
+
+    /**
+     * Wakes Messages, at most once per [WAKE_GAP_MS]: it reads everything stored each time. A wake that falls in the gap
+     * comes right after it, once, since connecting wakes Messages too and the message itself often follows within a
+     * second.
+     */
+    private fun announce() {
+        synchronized(lock) {
+            val since = now() - lastWakeMs
+            if (since in 0 until WAKE_GAP_MS) {
+                if (wakeScheduled) return
+                wakeScheduled = true
+                timer.schedule({
+                    synchronized(lock) {
+                        wakeScheduled = false
+                        lastWakeMs = now()
+                    }
+                    if (log.pending() > 0) wakeMessages()
+                }, WAKE_GAP_MS - since, TimeUnit.MILLISECONDS)
+                return
+            }
+            lastWakeMs = now()
+        }
+        wakeMessages()
+    }
+
+    /**
+     * Wakes Messages when it hasn't acked what was pushed up to [seq] after [ACK_MS]. Android freezes an app in the
+     * background, also with its listener set, and a push then waits unread, while a broadcast thaws it.
+     */
+    private fun checkRead(seq: Long) {
+        synchronized(lock) {
+            lastPushed = seq
+            if (ackCheckScheduled) return
+            ackCheckScheduled = true
+        }
+        timer.schedule({
+            val pushed = synchronized(lock) {
+                ackCheckScheduled = false
+                lastPushed
+            }
+            if (log.after(0, 1).any { it.seq <= pushed }) announce()
+        }, ACK_MS, TimeUnit.MILLISECONDS)
     }
 
     private inner class Sink(private val slot: Slot) : ConnectorSink {
@@ -491,6 +587,10 @@ class Hub(
         private const val PUSH_BATCH = 50
         private const val FLUSH_MS = 30L
         private const val WAKE_GAP_MS = 2_000L
+        /** How long Messages gets to ack a push. */
+        const val ACK_MS = 5_000L
+        /** What letting go of a connection takes, and handing Messages the last events. */
+        private const val LET_GO_MS = 5_000L
         /** A network on standby still connects once this long after it last did. */
         const val KEEPALIVE_MS = 24 * 60 * 60_000L
         private const val STANDBY_FILE = "standby"
