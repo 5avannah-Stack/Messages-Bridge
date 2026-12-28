@@ -29,6 +29,13 @@ object BridgeContract {
      */
     const val ACTION_EVENTS = "cz.teous.messages.bridge.action.EVENTS"
 
+    /**
+     * The bridge opens Messages with this, on the page that connects [EXTRA_NETWORK] on this phone (version 6). A Messages
+     * without that page doesn't answer it, so ask Android first.
+     */
+    const val ACTION_CONNECT = "cz.teous.messages.action.CONNECT"
+    const val EXTRA_NETWORK = "network"
+
     /** SHA-256 of each app's release signing certificate, lower-case hex. A new key on either side breaks the trust. */
     const val BRIDGE_CERT_SHA256 = "60ec6cde560e55c50196c9023ef84a853c319612546bd9297ba0c9f953988b48"
     const val MESSAGES_CERT_SHA256 = "6361ec9efb37a88465baddf9a8e5968760d1da12bb95969df79b35019eb42f25"
@@ -42,6 +49,9 @@ object BridgeContract {
 
     /** The intent Messages binds with. Check [isGenuineBridge] first: a package name alone proves nothing. */
     fun bindIntent(): Intent = Intent(ACTION_BIND).setPackage(BRIDGE_PACKAGE)
+
+    /** Opens Messages on the page that connects [network] on this phone. */
+    fun connectIntent(network: String): Intent = Intent(ACTION_CONNECT).setPackage(MESSAGES_PACKAGE).putExtra(EXTRA_NETWORK, network)
 
     /**
      * Android's page where the person lets the bridge see notifications, on the bridge's own switch, or Android 10's list

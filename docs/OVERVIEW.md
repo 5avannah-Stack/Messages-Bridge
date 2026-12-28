@@ -24,14 +24,23 @@ through it (`CONTRACT.md`). The bridge's one page says in a sentence whether the
 ## The page
 
 One sentence that is always true, such as "WhatsApp, Signal and Instagram reach Messages at once", with one button at the
-foot and the source code beside it (`ui/`). `answer()` works it out from the hub's accounts and standby networks, whether
-Messages is installed and T's, and the notification access; nothing else decides what the page says.
+foot and the source code beside it (`ui/`). `answer()` works it out from the hub's accounts and standby networks, what Messages said of the person's own server, whether
+Messages is installed and T's, the notification access and the phone's internet; nothing else decides what the page says.
 
 - **"At once"** is said only of a network that is logged in and in no trouble, with Messages here and the access on. Without
   the access it's "only every half hour". Networks on standby, without a connection, failing or logged out by the network
   each get a sentence of their own beside it.
-- **One step at a time,** by what blocks first, and only then is the button white: Messages itself (from TStore, also when the
-  copy here isn't T's), a login (in Messages), the notification access.
+- **Offline:** a sleeping network doesn't notice that the phone lost its internet, so the page watches that itself while it's open
+  (`InternetWatch`) and says the phone is offline instead.
+- **A network on the person's own server** (`Hub.server`, from Messages) is never said to be missing: it arrives through the
+  server, and the page says that connecting it here too keeps it coming when the server is down. While the server doesn't
+  deliver it, the page says that, and that this phone can.
+- **One step at a time,** by what blocks first: Messages itself (from TStore, also when the copy here isn't T's), a login the
+  network ended, a network the server doesn't deliver, the notification access. Only for these is the button white. After them
+  come the steps that only make a backup, with a dark button: a network that is only on the server, then the access for those on
+  standby. Signal is the last to be offered, since its code has to be scanned from another screen.
+- **A login's button** opens Messages on the page that connects that one network, and Messages comes back when it's done. A
+  Messages without that page (from before contract version 6) opens as it is, and the page says to log in there.
 - **The access** opens Android's page with the bridge's switch and comes back by itself once it's on. Whoever comes back with it
   still off, on Android 13 and up, is offered the bridge's app page, whose menu has "Allow restricted settings" when Android
   has refused the switch, and from there the switch again (`AccessVisit`). Where Android tells the app whether it refused,

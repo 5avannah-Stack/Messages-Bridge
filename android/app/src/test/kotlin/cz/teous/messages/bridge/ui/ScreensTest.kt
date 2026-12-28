@@ -54,22 +54,24 @@ open class ScreensTest {
         File(dir, "$name.png").outputStream().use { shot.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun show(vararg states: Int, messages: MessagesApp = MessagesApp.Ready, access: Access = Access.On, standby: Set<String> = emptySet()): List<AccountState> {
+    private fun show(vararg states: Int, messages: MessagesApp = MessagesApp.Ready, access: Access = Access.On, standby: Set<String> = emptySet(), internet: Internet = Internet.Works, server: Map<String, Boolean> = emptyMap(), older: Boolean = false): Answer {
         val accounts = names.keys.zip(states.toList()) { id, state ->
             Hub.account(id, state).apply { displayName = if (id == "instagram") LONG_NAME else "+1 000 000 0001" }
         }
-        val actions = StatusActions({ pressed += "messages" }, { pressed += "store" }, { pressed += "turnOn" }, { pressed += "allow" }, { pressed += "source" })
-        compose.setContent { StatusScreen(accounts, names, standby, messages, access, actions) }
-        return accounts
+        val actions = StatusActions({ pressed += "messages" }, { pressed += "store" }, { pressed += "turnOn" }, { pressed += "allow" }, { pressed += "source" }, if (older) null else { id -> pressed += id })
+        val known = Known(accounts, standby, server, messages, access, internet)
+        compose.setContent { StatusScreen(known, names, actions) }
+        return answer(known)
     }
 
     /** The sentence is whole and over the button, and the button does [does]. */
-    private fun check(shot: String, answer: Answer, button: Int, does: String) {
+    private fun check(shot: String, answer: Answer, button: Int, does: String, white: Boolean = answer.step.needed) {
+        assertEquals(white, answer.step.needed)
         val all = names + (MESSAGES to res.getString(R.string.messages))
         val said = compose.onNode(hasContentDescription(spoken(sentence(res, answer.clauses, all), all)))
         said.assertIsDisplayed()
         save(shot)
-        val label = compose.onNodeWithText(res.getString(button))
+        val label = compose.onNodeWithText(if (button == R.string.connect) res.getString(button, names[does]) else res.getString(button))
         val (text, foot) = said.getUnclippedBoundsInRoot() to label.getUnclippedBoundsInRoot()
         assertTrue("$text over $foot", text.top >= 24.dp && text.bottom < foot.top)
         assertTrue("$text in the window", text.left >= 0.dp && text.right <= 367.dp)
@@ -80,68 +82,107 @@ open class ScreensTest {
     @Test
     fun works() {
         val a = show(AccountState.CONNECTED, AccountState.SLEEPING, AccountState.SLEEPING)
-        check("ok", answer(a, emptySet(), MessagesApp.Ready, Access.On), R.string.open_messages, "messages")
+        check("ok", a, R.string.open_messages, "messages")
     }
 
     @Test
     fun noAccess() {
         val a = show(AccountState.SLEEPING, AccountState.SLEEPING, AccountState.SLEEPING, access = Access.Off)
-        check("wake", answer(a, emptySet(), MessagesApp.Ready, Access.Off), R.string.turn_on, "turnOn")
+        check("wake", a, R.string.turn_on, "turnOn")
     }
 
     @Test
     fun refusedSwitch() {
         val a = show(AccountState.SLEEPING, AccountState.SLEEPING, AccountState.SLEEPING, access = Access.Refused)
-        check("unlock", answer(a, emptySet(), MessagesApp.Ready, Access.Refused), R.string.allow, "allow")
+        check("unlock", a, R.string.allow, "allow")
     }
 
     @Test
     fun loggedOut() {
         val a = show(AccountState.BAD_CREDENTIALS, AccountState.SLEEPING, AccountState.SLEEPING)
-        check("login", answer(a, emptySet(), MessagesApp.Ready, Access.On), R.string.open_messages, "messages")
+        check("login", a, R.string.connect, "whatsapp", white = true)
     }
 
     @Test
     fun oneNetwork() {
         val a = show(AccountState.SLEEPING, AccountState.LOGGED_OUT, AccountState.LOGGED_OUT)
-        check("one", answer(a, emptySet(), MessagesApp.Ready, Access.On), R.string.open_messages, "messages")
+        check("one", a, R.string.open_messages, "messages")
     }
 
     @Test
     fun nothingYet() {
         val a = show(AccountState.LOGGED_OUT, AccountState.LOGGED_OUT, AccountState.LOGGED_OUT)
-        check("new", answer(a, emptySet(), MessagesApp.Ready, Access.On), R.string.open_messages, "messages")
+        check("new", a, R.string.connect, "whatsapp", white = true)
     }
 
     @Test
     fun standby() {
         val a = show(AccountState.SLEEPING, AccountState.SLEEPING, AccountState.SLEEPING, standby = names.keys)
-        check("standby", answer(a, names.keys, MessagesApp.Ready, Access.On), R.string.open_messages, "messages")
+        check("standby", a, R.string.open_messages, "messages")
+    }
+
+    @Test
+    fun allOnTheServer() {
+        val a = show(AccountState.LOGGED_OUT, AccountState.LOGGED_OUT, AccountState.LOGGED_OUT, access = Access.Off, server = names.keys.associateWith { true })
+        check("server", a, R.string.connect, "whatsapp", white = false)
+    }
+
+    /** WhatsApp here and on the server, Signal only on the server, Instagram only here: also the longest without a fault. */
+    @Test
+    fun oneOfEach() {
+        val a = show(AccountState.SLEEPING, AccountState.LOGGED_OUT, AccountState.SLEEPING, standby = setOf("whatsapp"), server = mapOf("whatsapp" to true, "signal" to true))
+        check("mix", a, R.string.connect, "signal", white = false)
+    }
+
+    @Test
+    fun serverDown() {
+        val a = show(AccountState.SLEEPING, AccountState.LOGGED_OUT, AccountState.LOGGED_OUT, server = names.keys.associateWith { false })
+        check("server-down", a, R.string.connect, "instagram", white = true)
+    }
+
+    /** The access is all that's left, and nothing waits for it while the server works. */
+    @Test
+    fun standbyWithoutAccess() {
+        val a = show(AccountState.SLEEPING, AccountState.SLEEPING, AccountState.SLEEPING, access = Access.Off, standby = names.keys, server = names.keys.associateWith { true })
+        check("standby-access", a, R.string.turn_on, "turnOn", white = false)
+    }
+
+    /** A Messages without the page that connects one network opens as it is. */
+    @Test
+    fun anOlderMessages() {
+        val a = show(AccountState.LOGGED_OUT, AccountState.LOGGED_OUT, AccountState.LOGGED_OUT, older = true)
+        check("older", a, R.string.open_messages, "messages", white = true)
     }
 
     @Test
     fun lost() {
         val a = show(AccountState.TRANSIENT_DISCONNECT, AccountState.TRANSIENT_DISCONNECT, AccountState.TRANSIENT_DISCONNECT)
-        check("lost", answer(a, emptySet(), MessagesApp.Ready, Access.On), R.string.open_messages, "messages")
+        check("lost", a, R.string.open_messages, "messages")
+    }
+
+    @Test
+    fun offline() {
+        val a = show(AccountState.SLEEPING, AccountState.SLEEPING, AccountState.SLEEPING, internet = Internet.None)
+        check("offline", a, R.string.open_messages, "messages")
     }
 
     @Test
     fun noMessages() {
         val a = show(AccountState.SLEEPING, AccountState.SLEEPING, AccountState.SLEEPING, messages = MessagesApp.Missing)
-        check("missing", answer(a, emptySet(), MessagesApp.Missing, Access.On), R.string.get_messages, "store")
+        check("missing", a, R.string.get_messages, "store")
     }
 
     @Test
     fun foreignMessages() {
         val a = show(AccountState.SLEEPING, AccountState.SLEEPING, AccountState.SLEEPING, messages = MessagesApp.Foreign)
-        check("foreign", answer(a, emptySet(), MessagesApp.Foreign, Access.On), R.string.get_messages, "store")
+        check("foreign", a, R.string.get_messages, "store")
     }
 
     /** The longest thing the page can say: every network in a state of its own. */
     @Test
     fun longest() {
         val a = show(AccountState.BAD_CREDENTIALS, AccountState.SLEEPING, AccountState.SLEEPING, access = Access.Off, standby = setOf("signal"))
-        check("longest", answer(a, setOf("signal"), MessagesApp.Ready, Access.Off), R.string.open_messages, "messages")
+        check("longest", a, R.string.connect, "whatsapp")
     }
 
     /** At the largest text the page scrolls, and the button stays. */
@@ -149,7 +190,7 @@ open class ScreensTest {
     @Config(fontScale = 2f)
     fun largeText() {
         show(AccountState.BAD_CREDENTIALS, AccountState.SLEEPING, AccountState.SLEEPING, access = Access.Off, standby = setOf("signal"))
-        compose.onNodeWithText(res.getString(R.string.open_messages)).assertIsDisplayed()
+        compose.onNodeWithText(res.getString(R.string.connect, "WhatsApp")).assertIsDisplayed()
         save("large")
     }
 
@@ -166,12 +207,23 @@ open class ScreensTest {
         save("card-closed")
     }
 
+    @Test
+    fun cardOfANetworkOnTheServer() {
+        val a = show(AccountState.SLEEPING, AccountState.LOGGED_OUT, AccountState.LOGGED_OUT, standby = setOf("whatsapp"), server = names.keys.associateWith { true })
+        val all = names + (MESSAGES to res.getString(R.string.messages))
+        compose.onNode(hasContentDescription(spoken(sentence(res, a.clauses, all), all))).performFirstLinkClick { (it.item as LinkAnnotation.Clickable).tag == "signal" }
+        compose.onNodeWithText(res.getString(R.string.state_through_server)).assertIsDisplayed()
+        save("card-server")
+        compose.onNodeWithText(res.getString(R.string.connect, "Signal")).performClick()
+        assertEquals(listOf("signal"), pressed)
+    }
+
     /** A name in the sentence opens its card, and the longest name an account can have fits it. */
     @Test
     fun cardFromTheSentence() {
         val a = show(AccountState.SLEEPING, AccountState.SLEEPING, AccountState.BAD_CREDENTIALS)
         val all = names + (MESSAGES to res.getString(R.string.messages))
-        val said = spoken(sentence(res, answer(a, emptySet(), MessagesApp.Ready, Access.On).clauses, all), all)
+        val said = spoken(sentence(res, a.clauses, all), all)
         compose.onNode(hasContentDescription(said)).performFirstLinkClick { (it.item as LinkAnnotation.Clickable).tag == "instagram" }
         compose.onNodeWithText(LONG_NAME).assertIsDisplayed()
         compose.onNodeWithText(res.getString(R.string.state_bad_credentials)).assertIsDisplayed()

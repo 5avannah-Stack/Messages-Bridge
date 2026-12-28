@@ -6,6 +6,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -108,6 +109,24 @@ class ParcelTest {
         p.recycle()
         assertEquals("^https://www\\.instagram\\.com/$", back.waitForUrl)
         assertEquals("instagram.com", back.cookieFields?.single()?.domain)
+    }
+
+    @Test
+    fun serverNetworkRoundTrips() {
+        val p = Parcel.obtain()
+        ServerNetwork().apply { network = BridgeContract.SIGNAL; working = true }.writeToParcel(p, 0)
+        p.setDataPosition(0)
+        val back = ServerNetwork.CREATOR.createFromParcel(p)
+        p.recycle()
+        assertEquals(BridgeContract.SIGNAL, back.network)
+        assertTrue(back.working)
+    }
+
+    @Test
+    fun connectIntentGoesOnlyToMessages() {
+        val intent = BridgeContract.connectIntent(BridgeContract.WHATSAPP)
+        assertEquals(BridgeContract.MESSAGES_PACKAGE, intent.`package`)
+        assertEquals(BridgeContract.WHATSAPP, intent.getStringExtra(BridgeContract.EXTRA_NETWORK))
     }
 
     @Test

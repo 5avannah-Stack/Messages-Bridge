@@ -42,13 +42,15 @@ const val MESSAGES = "messages"
  * weighs more than what works, so "at once" is plain beside one.
  */
 fun sentence(res: Resources, clauses: List<Clause>, names: Map<String, String>): String {
-    val fault = clauses.any { it is Clause.LoggedOut || it is Clause.Lost || it is Clause.Failing }
+    val fault = clauses.any { it is Clause.LoggedOut || it is Clause.Lost || it is Clause.Failing || it is Clause.ServerDown }
     return clauses.joinToString(" ") { c ->
         fun of(id: Int, networks: List<String>) = res.getQuantityString(id, networks.size).replace("{nets}", list(res, networks, names))
         when (c) {
             is Clause.AtOnce -> of(R.plurals.say_at_once, c.networks).plainIf(fault)
             is Clause.HalfHour -> of(R.plurals.say_half_hour, c.networks).plainIf(fault)
             is Clause.StandBy -> of(R.plurals.say_standby, c.networks).plainIf(fault)
+            is Clause.ThroughServer -> of(R.plurals.say_through_server, c.networks).plainIf(fault)
+            is Clause.ServerDown -> of(R.plurals.say_server_down, c.networks)
             is Clause.Lost -> of(R.plurals.say_lost, c.networks)
             is Clause.Failing -> of(R.plurals.say_failing, c.networks)
             is Clause.LoggedOut -> of(R.plurals.say_logged_out, c.networks)
@@ -57,6 +59,7 @@ fun sentence(res: Resources, clauses: List<Clause>, names: Map<String, String>):
             Clause.NoMessages -> res.getString(R.string.say_no_messages)
             Clause.ForeignMessages -> res.getString(R.string.say_foreign_messages)
             Clause.Nothing -> res.getString(R.string.say_nothing)
+            Clause.Offline -> res.getString(R.string.say_offline)
         }
     }
 }

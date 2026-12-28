@@ -17,6 +17,7 @@ import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
 import cz.teous.messages.bridge.contract.SendRequest
+import cz.teous.messages.bridge.contract.ServerNetwork
 import cz.teous.messages.bridge.hub
 import cz.teous.messages.bridge.wake.NetworkNotifications
 
@@ -102,6 +103,8 @@ open class BridgeService : Service() {
         override fun react(network: String, chatId: String, messageId: String, emoji: String?) = call { hub.react(network, chatId, messageId, emoji) }
 
         override fun message(network: String, chatId: String, messageId: String): Message? = call { hub.message(network, chatId, messageId) }
+
+        override fun setServerNetworks(networks: Array<out ServerNetwork>) = call { hub.setServer(networks.associate { it.network to it.working }) }
     }
 }
 

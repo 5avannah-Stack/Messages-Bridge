@@ -12,6 +12,7 @@ import cz.teous.messages.bridge.contract.LoginStep;
 import cz.teous.messages.bridge.contract.Message;
 import cz.teous.messages.bridge.contract.NetworkInfo;
 import cz.teous.messages.bridge.contract.SendRequest;
+import cz.teous.messages.bridge.contract.ServerNetwork;
 
 /**
  * The bridge's service, bound with BridgeContract.ACTION_BIND. Methods are append only: each one keeps its place, and
@@ -20,7 +21,7 @@ import cz.teous.messages.bridge.contract.SendRequest;
  * network that can't do it UnsupportedOperationException. Calls may block on the network: never on the main thread.
  */
 interface IBridge {
-    const int VERSION = 5;
+    const int VERSION = 6;
 
     BridgeInfo info();
     NetworkInfo[] networks();
@@ -68,4 +69,10 @@ interface IBridge {
     void react(String network, String chatId, String messageId, @nullable String emoji);
     /** Version 4. One message, such as the one a reply answers; null when this phone doesn't have it. */
     @nullable Message message(String network, String chatId, String messageId);
+
+    /**
+     * Version 6. The networks the person has on a server of their own, all of them each time, and none without one. The
+     * bridge's page then says they arrive through the server instead of asking for a login. Kept across restarts.
+     */
+    void setServerNetworks(in ServerNetwork[] networks);
 }

@@ -437,6 +437,16 @@ class HubTest {
         assertEquals(emptySet<String>(), again.standby.value)
     }
 
+    @Test
+    fun whatTheServerHasSurvivesARestartAndIsReplacedWhole() {
+        hub().apply { setServer(mapOf(FakeConnector.ID to false, "unheard-of" to true)) }.close()
+        hubs.clear()
+        val again = hub()
+        assertEquals(mapOf(FakeConnector.ID to false), again.server.value)
+        again.setServer(emptyMap())
+        assertEquals(emptyMap<String, Boolean>(), again.server.value)
+    }
+
     companion object {
         const val CHAT = "10000000002@s.whatsapp.net"
     }
