@@ -3,7 +3,7 @@
 Messages binds to the bridge's service and does everything through one AIDL interface, `IBridge`, and one callback,
 `IBridgeListener`. Both live in `android/contract`, with the parcelables they pass and `BridgeContract.kt`'s names and
 keys. That module is MIT-licensed and holds only interface definitions and constants, so Messages copies it unchanged
-and stays free of the bridge's GPL code. Contract version: **5**.
+and stays free of the bridge's GPL code. Contract version: **6**.
 
 It is network-agnostic and modelled loosely on mautrix bridgev2's provisioning API: networks offer login flows, a login
 walks through steps, and each network's account has a bridge state. WhatsApp, Signal and Instagram all fit it; a network
@@ -61,6 +61,7 @@ Calls block and may wait on the network, so Messages makes them off the main thr
 | `setStandby(network, standby)` | Version 3. Puts a network on standby for Messages' server bridge, or takes it off (Staying connected). |
 | `react(network, chatId, messageId, emoji)` | Version 4. Gives a message the person's reaction, replacing the one before; `null` takes it back. Returns once the network has it, and throws `IllegalStateException` when it doesn't. |
 | `message(network, chatId, messageId)` | Version 4. One message, such as the one a reply answers, or `null`. |
+| `setServerNetworks(networks)` | Version 6. The networks the person has on their own server, and whether it delivers each now (The person's own server). |
 
 ### Login
 
@@ -152,6 +153,18 @@ server, which Messages uses while it works. It ignores the listener, the network
 and connects only for `connect()`, a send, a reaction or a read receipt, and once 24 hours after it last connected, so a linked
 device isn't unlinked and an ended session shows before Messages needs it. The status page says it's standing by.
 
+## The person's own server
+
+Some people already have a network on a server of their own, and the bridge would ask them to log in to something that works.
+From version 6 Messages tells it which ones: `setServerNetworks` with every such network and whether the server delivers it
+now. It says no account, name or number. Messages calls it each time it binds and whenever the answer changes, always with
+the whole set, and with an empty one when the person has no server or signed out. While it doesn't know yet it doesn't call.
+The bridge keeps the last answer across restarts. With an older Messages it knows of none, and its page is as without a server.
+
+The bridge's page opens Messages with `BridgeContract.connectIntent(network)`: the page that connects that one network on
+this phone. Messages goes back to the bridge's own page (its launcher activity) once the login is complete. The bridge asks
+Android first whether the installed Messages answers the intent, and opens Messages' front page when it doesn't.
+
 ## Changing the contract
 
 - **Adding** a method (at the end of `IBridge`), a field (at the end of a parcelable), a constant or an event type:
@@ -164,5 +177,6 @@ device isn't unlinked and an ended session shows before Messages needs it. The s
 - Version 2 added `LoginStep.waitForUrl`. Version 3 added `setStandby`. Version 4 added
   reactions (`Message.reactions`, `react`, `TYPE_REACTION`, `CAP_REACTIONS`), `message` and `CAP_REPLIES`, which says a
   network's sends take `replyToId`; before it, WhatsApp ignored one. Version 5 added `BridgeInfo.notificationAccess`,
-  `BridgeContract.NOTIFICATION_LISTENER`, `notificationAccessIntent()` and `bridgeSettingsIntent()`.
+  `BridgeContract.NOTIFICATION_LISTENER`, `notificationAccessIntent()` and `bridgeSettingsIntent()`. Version 6 added
+  `setServerNetworks` with `ServerNetwork`, and `connectIntent()` with `ACTION_CONNECT` and `EXTRA_NETWORK`.
 - A change lands in this repo and in Messages' copy (`android/app/src/main/aidl` and the Kotlin file) on the same day.

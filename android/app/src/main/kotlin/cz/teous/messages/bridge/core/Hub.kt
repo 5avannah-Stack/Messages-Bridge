@@ -99,12 +99,29 @@ class Hub(
     /** The networks on standby, for the status page: a network can go on it and off it with its state unchanged. */
     val standby: StateFlow<Set<String>> = _standby
 
+    private val serverFile = File(root, "server")
+    private val _server = MutableStateFlow(readServer())
+    /** The networks on the person's own server, each with whether it delivers them, as Messages last said. */
+    val server: StateFlow<Map<String, Boolean>> = _server
+
     init {
         // A send the process died in the middle of never finished; say so instead of leaving Messages waiting.
         for (slot in slots.values) for (q in slot.store.queuedSends()) {
             finishSend(slot, q.localId, q.chatId, null, "interrupted")
         }
     }
+
+    /** Takes Messages' word on the person's server ([server]), for as long as it says nothing else. */
+    fun setServer(networks: Map<String, Boolean>) {
+        val known = networks.filterKeys { it in slots }
+        if (known == _server.value) return
+        serverFile.writeText(known.entries.joinToString("\n") { "${it.key} ${it.value}" })
+        _server.value = known
+    }
+
+    private fun readServer(): Map<String, Boolean> =
+        if (!serverFile.exists()) emptyMap()
+        else serverFile.readLines().map { it.split(' ') }.filter { it.size == 2 && it[0] in slots }.associate { it[0] to it[1].toBoolean() }
 
     private fun standing() = slots.values.filter { it.standby }.mapTo(LinkedHashSet<String>()) { it.id }
 

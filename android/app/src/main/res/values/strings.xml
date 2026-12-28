@@ -19,6 +19,14 @@
         <item quantity="one">{nets} *stands by* while your server works.</item>
         <item quantity="other">{nets} *stand by* while your server works.</item>
     </plurals>
+    <plurals name="say_through_server">
+        <item quantity="one">{nets} reaches {messages} *through your\u00a0server*.</item>
+        <item quantity="other">{nets} reach {messages} *through your\u00a0server*.</item>
+    </plurals>
+    <plurals name="say_server_down">
+        <item quantity="one">*Your server isn\'t delivering {nets}* right now.</item>
+        <item quantity="other">*Your server isn\'t delivering {nets}* right now.</item>
+    </plurals>
     <plurals name="say_lost">
         <item quantity="one">{nets} *lost the connection* and is trying again.</item>
         <item quantity="other">{nets} *lost the connection* and are trying again.</item>
@@ -39,6 +47,7 @@
     <string name="say_no_messages">*{messages} isn\'t installed.*</string>
     <string name="say_foreign_messages">*This copy of {messages} isn\'t signed by its maker.*</string>
     <string name="say_nothing">*Nothing* reaches {messages} yet.</string>
+    <string name="say_offline">*This phone is offline.* New messages come once it\'s back online.</string>
     <string name="and">and</string>
 
     <!-- What to do, under the sentence, and the button for it. The words for the notification access are Messages' own. -->
@@ -46,6 +55,12 @@
     <string name="more_allow">If Android blocked the switch, allow restricted settings for Messages Bridge first.</string>
     <string name="more_log_in">Log in from Messages.</string>
     <string name="more_log_in_again">Log in again from Messages.</string>
+    <!-- %1$s is the network that the button connects. -->
+    <string name="more_backup">Connect %1$s here too, and its messages keep coming when the server is down.</string>
+    <string name="more_instead">Connect %1$s here, and its messages come through this phone.</string>
+    <string name="more_again">Connect %1$s again, and its messages come back.</string>
+    <string name="more_turn_on_backup">Let Messages Bridge see notifications, and they come at once when the server is down too.</string>
+    <string name="connect">Connect %1$s</string>
     <string name="open_messages">Open Messages</string>
     <string name="get_messages">Get it from TStore</string>
     <string name="turn_on">Turn on</string>
@@ -64,6 +79,8 @@
     <string name="state_connected">Connected</string>
     <string name="state_sleeping">Asleep until news arrives</string>
     <string name="state_standby">Standing by while your server works</string>
+    <string name="state_through_server">Arrives through your server</string>
+    <string name="state_server_down">Your server isn\'t delivering it right now</string>
     <string name="state_transient">Connection lost, trying again</string>
     <string name="state_bad_credentials">Logged out by the network</string>
     <string name="state_error">Something went wrong</string>

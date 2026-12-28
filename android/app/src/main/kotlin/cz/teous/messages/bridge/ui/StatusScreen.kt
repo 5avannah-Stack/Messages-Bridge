@@ -86,23 +86,28 @@ import cz.teous.messages.bridge.core.Hub
 import kotlin.math.roundToInt
 
 /** What the page can do. Logging in happens in Messages, so nothing here changes an account. */
-class StatusActions(val openMessages: () -> Unit, val openStore: () -> Unit, val turnOn: () -> Unit, val allow: () -> Unit, val source: () -> Unit)
+class StatusActions(
+    val openMessages: () -> Unit, val openStore: () -> Unit, val turnOn: () -> Unit, val allow: () -> Unit, val source: () -> Unit,
+    /** Opens Messages on the page that connects this network here, or null with a Messages that has no such page. */
+    val connect: ((String) -> Unit)? = null,
+)
 
 /**
  * The app's one page: a sentence that says whether the chats reach Messages, the step that is missing when they don't, and a
  * card for each network behind its name.
  */
 @Composable
-fun StatusScreen(hub: Hub, messages: MessagesApp, access: Access, actions: StatusActions) {
+fun StatusScreen(hub: Hub, messages: MessagesApp, access: Access, internet: Internet, actions: StatusActions) {
     val accounts by hub.accounts.collectAsState()
     val standby by hub.standby.collectAsState()
-    StatusScreen(accounts, remember(hub) { hub.networks().associate { it.id to it.name } }, standby, messages, access, actions)
+    val server by hub.server.collectAsState()
+    StatusScreen(Known(accounts, standby, server, messages, access, internet), remember(hub) { hub.networks().associate { it.id to it.name } }, actions)
 }
 
-/** [names] are the networks' names by id; [standby] the networks standing by for Messages' server bridges. */
+/** [names] are the networks' names by id. */
 @Composable
-fun StatusScreen(accounts: List<AccountState>, names: Map<String, String>, standby: Set<String>, messages: MessagesApp, access: Access, actions: StatusActions) {
-    val answer = answer(accounts, standby, messages, access)
+fun StatusScreen(known: Known, names: Map<String, String>, actions: StatusActions) {
+    val answer = answer(known)
     val all = names + (MESSAGES to stringResource(R.string.messages))
     // The network whose card is open; [shown] keeps it until the card has gone back into its mark.
     var open by rememberSaveable { mutableStateOf<String?>(null) }
@@ -126,24 +131,24 @@ fun StatusScreen(accounts: List<AccountState>, names: Map<String, String>, stand
             transitionSpec = { fadeIn(tween(220, easing = LinearEasing)) togetherWith fadeOut(tween(80, easing = LinearEasing)) },
             label = "answer",
         ) { now ->
-            Page(now, all, foot, hidden = { it == shown }, marked = { id -> onGloballyPositioned { if (now == answer) marks[id] = it.boundsInRoot() } }) { id ->
+            Page(now, all, foot, direct = actions.connect != null, hidden = { it == shown }, marked = { id -> onGloballyPositioned { if (now == answer) marks[id] = it.boundsInRoot() } }) { id ->
                 if (id == MESSAGES) toMessages() else open = id
             }
         }
         if (open != null) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { open = null } })
         shown?.let { id ->
-            accounts.firstOrNull { it.network == id }?.let { a ->
-                NetworkCard(a, names[id] ?: id, id in standby, { marks[id] }, card::value, maxWidth, maxHeight, foot, actions.openMessages)
+            known.accounts.firstOrNull { it.network == id }?.let { a ->
+                NetworkCard(a, names[id] ?: id, id in known.standby, known.server[id], { marks[id] }, card::value, maxWidth, maxHeight, foot, actions)
             }
         }
-        Foot(answer.step, actions, toMessages, Modifier.align(Alignment.BottomCenter).padding(bottom = foot))
+        Foot(answer.step, all, actions, toMessages, Modifier.align(Alignment.BottomCenter).padding(bottom = foot))
     }
 }
 
 /** The sentence in the middle, what to do under it, and the networks nobody has logged in to. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Page(answer: Answer, names: Map<String, String>, foot: Dp, hidden: (String) -> Boolean, marked: Modifier.(String) -> Modifier, onName: (String) -> Unit) {
+private fun Page(answer: Answer, names: Map<String, String>, foot: Dp, direct: Boolean, hidden: (String) -> Boolean, marked: Modifier.(String) -> Modifier, onName: (String) -> Unit) {
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 40.dp
     BoxWithConstraints(Modifier.fillMaxSize().padding(top = top, bottom = foot + (BUTTON + 28).dp), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -151,14 +156,17 @@ private fun Page(answer: Answer, names: Map<String, String>, foot: Dp, hidden: (
             verticalArrangement = Arrangement.Center,
         ) {
             Sentence(sentence(LocalResources.current, answer.clauses, names), names, hidden, marked, onName)
-            val more = when (answer.step) {
-                Step.TurnOn -> R.string.more_turn_on
-                Step.Allow -> R.string.more_allow
-                Step.LogIn -> R.string.more_log_in
-                Step.LogInAgain -> R.string.more_log_in_again
+            val more = when (val step = answer.step) {
+                is Step.TurnOn -> stringResource(if (step.backup) R.string.more_turn_on_backup else R.string.more_turn_on)
+                is Step.Allow -> stringResource(R.string.more_allow)
+                // The button says it all.
+                is Step.First -> if (direct) null else stringResource(R.string.more_log_in)
+                is Step.Again -> if (direct) stringResource(R.string.more_again, names.getValue(step.network)) else stringResource(R.string.more_log_in_again)
+                is Step.Instead -> stringResource(R.string.more_instead, names.getValue(step.network))
+                is Step.Backup -> stringResource(R.string.more_backup, names.getValue(step.network))
                 Step.None, Step.Store -> null
             }
-            if (more != null) BasicText(stringResource(more), Modifier.padding(top = 22.dp), Type.More)
+            if (more != null) BasicText(more, Modifier.padding(top = 22.dp), Type.More)
             if (answer.notLoggedIn.isNotEmpty()) {
                 BasicText(stringResource(R.string.state_logged_out), Modifier.padding(top = 34.dp, bottom = 10.dp), Type.Label)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -183,17 +191,19 @@ fun Mark(id: String, side: Dp, glyph: Dp, modifier: Modifier = Modifier) {
     }
 }
 
-/** The one button, white when a step is missing, and the source code beside it. */
+/** The one button, white when something is missing, and the source code beside it. */
 @Composable
-private fun Foot(step: Step, actions: StatusActions, toMessages: () -> Unit, modifier: Modifier = Modifier) {
-    val (label, act) = when (step) {
-        Step.None, Step.LogIn, Step.LogInAgain -> R.string.open_messages to toMessages
-        Step.Store -> R.string.get_messages to toMessages
-        Step.TurnOn -> R.string.turn_on to actions.turnOn
-        Step.Allow -> R.string.allow to actions.allow
+private fun Foot(step: Step, names: Map<String, String>, actions: StatusActions, toMessages: () -> Unit, modifier: Modifier = Modifier) {
+    val connect = actions.connect
+    val (label, act) = when {
+        step is Step.Connect && connect != null -> stringResource(R.string.connect, names.getValue(step.network)) to { connect(step.network) }
+        step == Step.Store -> stringResource(R.string.get_messages) to toMessages
+        step is Step.TurnOn -> stringResource(R.string.turn_on) to actions.turnOn
+        step is Step.Allow -> stringResource(R.string.allow) to actions.allow
+        else -> stringResource(R.string.open_messages) to toMessages
     }
     Row(modifier.widthIn(max = WIDEST.dp).fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BigButton(stringResource(label), step != Step.None, act, Modifier.weight(1f))
+        BigButton(label, step.needed, act, Modifier.weight(1f))
         val source = stringResource(R.string.source) + ", " + stringResource(R.string.licence)
         Box(
             Modifier.size(BUTTON.dp).press(onClick = actions.source).semantics { contentDescription = source }.drawBehind { drawPiece(size.toRect(), Colors.Button) },
@@ -217,7 +227,10 @@ private fun BigButton(label: String, bright: Boolean, onClick: () -> Unit, modif
  * at [from] with [progress] from 0 to 1, and the mark goes with it to its place in the card.
  */
 @Composable
-private fun NetworkCard(a: AccountState, name: String, standby: Boolean, from: () -> Rect?, progress: () -> Float, width: Dp, height: Dp, foot: Dp, openMessages: () -> Unit) {
+private fun NetworkCard(
+    a: AccountState, name: String, standby: Boolean, server: Boolean?, from: () -> Rect?, progress: () -> Float, width: Dp, height: Dp, foot: Dp,
+    actions: StatusActions,
+) {
     val density = LocalDensity.current
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp
     val wide = minOf(width - 24.dp, WIDEST.dp)
@@ -258,11 +271,19 @@ private fun NetworkCard(a: AccountState, name: String, standby: Boolean, from: (
             BasicText(name, Modifier.padding(top = 16.dp), Type.Name.copy(textAlign = TextAlign.Center))
             if (who != null) BasicText(who, Modifier.padding(top = 4.dp), Type.Who.copy(textAlign = TextAlign.Center))
             Row(Modifier.padding(top = 12.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                val bad = a.state == AccountState.BAD_CREDENTIALS
+                val bad = a.state == AccountState.BAD_CREDENTIALS || a.state == AccountState.LOGGED_OUT && server == false
                 if (bad) Box(Modifier.size(8.dp).drawBehind { drawCircle(Colors.ProblemDot) })
-                BasicText(stringResource(stateText(a.state, standby)), style = Type.State.copy(color = if (bad) Colors.Problem else Type.State.color, textAlign = TextAlign.Center))
+                BasicText(stringResource(stateText(a.state, standby, server)), style = Type.State.copy(color = if (bad) Colors.Problem else Type.State.color, textAlign = TextAlign.Center))
             }
-            if (needsLogin) BigButton(stringResource(R.string.open_messages), true, openMessages, Modifier.fillMaxWidth().padding(top = 8.dp))
+            if (needsLogin) {
+                // What arrives through the server works without it, so the card says what it's for and its button isn't white.
+                if (server == true) BasicText(stringResource(R.string.more_backup, name), Modifier.padding(bottom = 12.dp), Type.Who.copy(textAlign = TextAlign.Center))
+                val connect = actions.connect
+                BigButton(
+                    if (connect != null) stringResource(R.string.connect, name) else stringResource(R.string.open_messages), server != true,
+                    { if (connect != null) connect(a.network) else actions.openMessages() }, Modifier.fillMaxWidth().padding(top = 8.dp),
+                )
+            }
             Spacer(Modifier.height(if (needsLogin) 28.dp else 18.dp))
         }
     }
@@ -281,8 +302,12 @@ private fun NetworkCard(a: AccountState, name: String, standby: Boolean, from: (
     ) { Mark(a.network, side, side / 2) }
 }
 
-private fun stateText(state: Int, standby: Boolean): Int = when {
-    state == AccountState.LOGGED_OUT -> R.string.state_logged_out
+private fun stateText(state: Int, standby: Boolean, server: Boolean?): Int = when {
+    state == AccountState.LOGGED_OUT -> when (server) {
+        true -> R.string.state_through_server
+        false -> R.string.state_server_down
+        null -> R.string.state_logged_out
+    }
     state == AccountState.BAD_CREDENTIALS -> R.string.state_bad_credentials
     standby -> R.string.state_standby
     state == AccountState.CONNECTING -> R.string.state_connecting

@@ -25,6 +25,11 @@ Latest release: 0.1.0 (beta).
   from TStore, a login, or the notification access. A name in the sentence opens that network's card.
 - When Android blocks the notification access, the page leads through "Allow restricted settings" and back to the switch.
 - The page shows a network going on standby, or off it, right away.
+- The page says when the phone is offline, also while the networks sleep, instead of "at once" (0.1.6).
+- Somebody whose networks already run on a server of their own is guided (0.1.6): the page says that they arrive through the
+  server and what connecting them on this phone too is good for, instead of saying they're missing. Its button, and the one on
+  a network's card, opens that network's own page in Messages, not the list of accounts. Contract version 6
+  (`setServerNetworks`, `connectIntent`). Needs the Messages release that has that page; with an older one the page is as before.
 - New: Messages Standby for computers (0.2.0, beta). A small helper program that ConTacts desktop runs, so a Windows
   or Mac computer can stand in for WhatsApp and Signal when T's server can't be reached. It links as its own device by
   QR code, keeps chats and history on the computer and connects only when needed while on standby.

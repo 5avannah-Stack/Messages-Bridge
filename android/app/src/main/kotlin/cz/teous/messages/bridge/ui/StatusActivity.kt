@@ -17,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
@@ -32,6 +33,10 @@ import kotlinx.coroutines.launch
 class StatusActivity : ComponentActivity() {
     private var messages by mutableStateOf(MessagesApp.Missing)
     private var access by mutableStateOf(Access.Off)
+    /** Whether this Messages has a page that connects one network, which one from before contract version 6 lacks. */
+    private var direct by mutableStateOf(false)
+    private var internet by mutableStateOf(Internet.Works)
+    private val watch by lazy { InternetWatch(this) { internet = it } }
     private lateinit var visit: AccessVisit
     private var waiting: Job? = null
 
@@ -46,14 +51,29 @@ class StatusActivity : ComponentActivity() {
             tried = savedInstanceState?.getBoolean(TRIED) ?: false,
         )
         val hub = hub
-        val actions = StatusActions(
-            openMessages = { packageManager.getLaunchIntentForPackage(BridgeContract.MESSAGES_PACKAGE)?.let(::startActivity) },
-            openStore = ::openStore,
-            turnOn = { show(AccessVisit.Page.Switch) },
-            allow = { show(AccessVisit.Page.AppInfo) },
-            source = ::openSource,
-        )
-        setContent { StatusScreen(hub, messages, access, actions) }
+        setContent {
+            val actions = remember(direct) {
+                StatusActions(
+                    openMessages = ::openMessages,
+                    openStore = ::openStore,
+                    turnOn = { show(AccessVisit.Page.Switch) },
+                    allow = { show(AccessVisit.Page.AppInfo) },
+                    source = ::openSource,
+                    connect = if (direct) ::connect else null,
+                )
+            }
+            StatusScreen(hub, messages, access, internet, actions)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        watch.start()
+    }
+
+    override fun onStop() {
+        watch.stop()
+        super.onStop()
     }
 
     // All of it can change in Settings or TStore while the page is away.
@@ -61,6 +81,7 @@ class StatusActivity : ComponentActivity() {
         super.onResume()
         waiting?.cancel()
         messages = messagesApp(this)
+        direct = messages == MessagesApp.Ready && packageManager.resolveActivity(BridgeContract.connectIntent(BridgeContract.WHATSAPP), 0) != null
         val granted = NetworkNotifications.granted(this)
         val refused = refused()
         val next = visit.back(granted, refused)
@@ -107,6 +128,20 @@ class StatusActivity : ComponentActivity() {
         null // An Android without the op.
     } catch (_: SecurityException) {
         null
+    }
+
+    private fun openMessages() {
+        packageManager.getLaunchIntentForPackage(BridgeContract.MESSAGES_PACKAGE)?.let(::startActivity)
+    }
+
+    /** Messages' page that connects [network] on this phone; Messages comes back here once that's done. */
+    private fun connect(network: String) {
+        try {
+            startActivity(BridgeContract.connectIntent(network))
+        } catch (_: ActivityNotFoundException) {
+            // Messages was changed for an older one meanwhile.
+            openMessages()
+        }
     }
 
     /** Messages' page in TStore. */

@@ -18,6 +18,18 @@
         <item quantity="many">{nets} jsou *v záloze*, dokud funguje tvůj server.</item>
         <item quantity="other">{nets} jsou *v záloze*, dokud funguje tvůj server.</item>
     </plurals>
+    <plurals name="say_through_server">
+        <item quantity="one">{nets} chodí do {messages} *přes tvůj\u00a0server*.</item>
+        <item quantity="few">{nets} chodí do {messages} *přes tvůj\u00a0server*.</item>
+        <item quantity="many">{nets} chodí do {messages} *přes tvůj\u00a0server*.</item>
+        <item quantity="other">{nets} chodí do {messages} *přes tvůj\u00a0server*.</item>
+    </plurals>
+    <plurals name="say_server_down">
+        <item quantity="one">*Tvůj server teď {nets} nedoručuje.*</item>
+        <item quantity="few">*Tvůj server teď {nets} nedoručuje.*</item>
+        <item quantity="many">*Tvůj server teď {nets} nedoručuje.*</item>
+        <item quantity="other">*Tvůj server teď {nets} nedoručuje.*</item>
+    </plurals>
     <plurals name="say_lost">
         <item quantity="one">{nets} *ztratil spojení* a zkouší to znovu.</item>
         <item quantity="few">{nets} *ztratily spojení* a zkouší to znovu.</item>
@@ -46,12 +58,18 @@
     <string name="say_no_messages">*{messages} není nainstalované.*</string>
     <string name="say_foreign_messages">*Tahle kopie {messages} není podepsaná autorem.*</string>
     <string name="say_nothing">Do {messages} zatím *nic nechodí*.</string>
+    <string name="say_offline">*Telefon je bez internetu.* Nové zprávy dorazí, až se zase připojí.</string>
     <string name="and">a</string>
 
     <string name="more_turn_on">Povol Messages Bridge vidět oznámení a budou chodit hned.</string>
     <string name="more_allow">Pokud Android přepínač zablokoval, nejdřív pro Messages Bridge povol omezená nastavení.</string>
     <string name="more_log_in">Přihlas se v Messages.</string>
     <string name="more_log_in_again">Přihlas se znovu v Messages.</string>
+    <string name="more_backup">Připoj %1$s i tady a jeho zprávy budou chodit, i když server nepojede.</string>
+    <string name="more_instead">Připoj %1$s tady a jeho zprávy budou chodit přes tenhle telefon.</string>
+    <string name="more_again">Připoj %1$s znovu a jeho zprávy zase začnou chodit.</string>
+    <string name="more_turn_on_backup">Povol Messages Bridge vidět oznámení a budou chodit hned, i když server nepojede.</string>
+    <string name="connect">Připojit %1$s</string>
     <string name="open_messages">Otevřít Messages</string>
     <string name="get_messages">Stáhnout z TStore</string>
     <string name="turn_on">Zapnout</string>
@@ -68,6 +86,8 @@
     <string name="state_connected">Připojeno</string>
     <string name="state_sleeping">Spí, dokud nepřijde zpráva</string>
     <string name="state_standby">V záloze, dokud funguje tvůj server</string>
+    <string name="state_through_server">Chodí přes tvůj server</string>
+    <string name="state_server_down">Tvůj server ho teď nedoručuje</string>
     <string name="state_transient">Spojení se ztratilo, zkouším to znovu</string>
     <string name="state_bad_credentials">Síť tě odhlásila</string>
     <string name="state_error">Něco se pokazilo</string>
