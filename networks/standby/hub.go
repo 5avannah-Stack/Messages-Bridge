@@ -635,6 +635,57 @@ func (h *Hub) React(network, chat, messageID, emoji string) error {
 			return nil
 		}
 	}
+	if err := h.ask(s, func(n Network) error { return n.React(m, named, emoji == "") }); err != nil {
+		log.Printf("%s: reaction failed (%T)", network, err)
+		return err
+	}
+	h.putReaction(s, chat, messageID, Reaction{FromMe: true, Emoji: emoji, Timestamp: h.now().UnixMilli()})
+	return nil
+}
+
+// Edit changes the text of one of the person's text messages, and answers once the network has it. A caption stays: an
+// edit would have to carry the photo again.
+func (h *Hub) Edit(network, chat, messageID, text string) error {
+	if text == "" {
+		return errorf(CodeBadRequest, "no text")
+	}
+	return h.changeOwn(network, chat, messageID, func(n Network, m Message) error {
+		if m.Kind != "text" {
+			return errorf(CodeUnsupported, "only a text can be edited")
+		}
+		return n.Edit(m, text)
+	})
+}
+
+// Delete deletes one of the person's messages for everyone, and answers once the network has it.
+func (h *Hub) Delete(network, chat, messageID string) error {
+	return h.changeOwn(network, chat, messageID, func(n Network, m Message) error { return n.Delete(m) })
+}
+
+func (h *Hub) changeOwn(network, chat, messageID string, change func(Network, Message) error) error {
+	s, err := h.slot(network)
+	if err != nil {
+		return err
+	}
+	if err := h.linked(s); err != nil {
+		return err
+	}
+	m, ok, err := h.store.Message(network, chat, messageID)
+	if err != nil {
+		return err
+	}
+	if !ok || !m.FromMe || m.Deleted {
+		return errorf(CodeBadRequest, "not a message of the person's")
+	}
+	if err := h.ask(s, func(n Network) error { return change(n, m) }); err != nil {
+		log.Printf("%s: change failed (%T)", network, err)
+		return err
+	}
+	return nil
+}
+
+// ask runs do on the connected network, after the sends before it, and waits for it.
+func (h *Hub) ask(s *slot, do func(Network) error) error {
 	h.mu.Lock()
 	h.holdLocked(s, HoldRequest)
 	n, gen := s.net, s.gen
@@ -642,17 +693,12 @@ func (h *Hub) React(network, chat, messageID, emoji string) error {
 	done := make(chan error, 1)
 	s.work <- func() {
 		if !h.waitConnected(s, gen) {
-			done <- errorf(CodeOffline, "%s can't be reached", network)
+			done <- errorf(CodeOffline, "%s can't be reached", s.id)
 			return
 		}
-		done <- n.React(m, named, emoji == "")
+		done <- do(n)
 	}
-	if err := <-done; err != nil {
-		log.Printf("%s: reaction failed (%T)", network, err)
-		return err
-	}
-	h.putReaction(s, chat, messageID, Reaction{FromMe: true, Emoji: emoji, Timestamp: h.now().UnixMilli()})
-	return nil
+	return <-done
 }
 
 // Media is a message's media as a file in the helper's folder, fetched first when it isn't here yet.
@@ -834,6 +880,25 @@ func (h *Hub) putReaction(s *slot, chat, id string, r Reaction) {
 	}
 }
 
+func (h *Hub) change(s *slot, c change) {
+	ids, files, err := h.store.Change(s.id, c)
+	if err != nil {
+		log.Printf("%s: store failed (%T)", s.id, err)
+		return
+	}
+	for _, path := range files {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("%s: a deleted message's file stayed (%T)", s.id, err)
+		}
+	}
+	for _, id := range ids {
+		h.emitChanged(s, c.chat, id)
+	}
+	if len(ids) > 0 {
+		h.emitChat(s.id, c.chat)
+	}
+}
+
 func (h *Hub) setMedia(s *slot, chat, id, media, path string) {
 	if err := h.store.SetMedia(s.id, chat, id, media, path); err != nil {
 		log.Printf("%s: store failed (%T)", s.id, err)
@@ -919,6 +984,11 @@ type goEvent struct {
 	Emoji       string `json:"emoji"`
 	// What people had given it already, for a message from history.
 	Reactions []Reaction `json:"reactions"`
+	Edited    int64      `json:"edited"`
+	By        string     `json:"by"`
+	IDs       []string   `json:"ids"`
+	UpToMs    int64      `json:"upToMs"`
+	On        bool       `json:"on"`
 }
 
 func (h *Hub) onEvent(s *slot, gen int, kind string, payload []byte) {
@@ -964,7 +1034,7 @@ func (h *Hub) onEvent(s *slot, gen int, kind string, payload []byte) {
 		m := Message{Network: s.id, Chat: e.Chat, ID: e.ID, Sender: e.Sender, SenderName: e.PushName,
 			SenderPhone: e.SenderPhone, FromMe: e.FromMe, Timestamp: e.Timestamp, Kind: kindOf(e.Kind), Text: e.Text,
 			ReplyTo: e.ReplyTo, History: e.History, Mime: e.Mime, FileName: e.FileName, Size: e.Size, Seconds: e.Seconds,
-			Reactions: e.Reactions, source: e.Source}
+			Reactions: e.Reactions, Edited: e.Edited, source: e.Source}
 		switch {
 		case e.Media || e.Source != "":
 			m.Media = MediaAway
@@ -982,6 +1052,23 @@ func (h *Hub) onEvent(s *slot, gen int, kind string, payload []byte) {
 			e.Timestamp = h.now().UnixMilli()
 		}
 		h.putReaction(s, e.Chat, e.ID, Reaction{Sender: e.Sender, FromMe: e.FromMe, Emoji: e.Emoji, Timestamp: e.Timestamp})
+	case "edited":
+		if e.Timestamp == 0 {
+			e.Timestamp = h.now().UnixMilli()
+		}
+		h.change(s, change{chat: e.Chat, id: e.ID, text: e.Text, atMs: e.Timestamp, by: e.By})
+	case "deleted":
+		h.change(s, change{chat: e.Chat, id: e.ID, by: e.By, deleted: true})
+	case "seen":
+		chats, err := h.store.Seen(s.id, e.Chat, e.Sender, e.PushName, e.IDs, e.UpToMs)
+		if err != nil {
+			log.Printf("%s: store failed (%T)", s.id, err)
+		}
+		for _, chat := range chats {
+			h.emitChat(s.id, chat)
+		}
+	case "typing":
+		h.emit("typing", Typing{Network: s.id, Chat: e.Chat, Sender: e.Sender, SenderName: e.PushName, Typing: e.On})
 	case "read":
 		if err := h.store.MarkRead(s.id, e.Chat); err != nil {
 			log.Printf("%s: store failed (%T)", s.id, err)

@@ -235,6 +235,121 @@ func TestReactions(t *testing.T) {
 	}
 }
 
+func TestEditsAndDeletes(t *testing.T) {
+	e := newEnv(t, true)
+	n := e.net()
+	got := func(chat, id string) Message {
+		m, ok, err := e.store.Message("whatsapp", chat, id)
+		if err != nil || !ok {
+			t.Fatalf("%s isn't there: %v", id, err)
+		}
+		return m
+	}
+	preview := func(chat string) string {
+		c, _, err := e.store.Chat("whatsapp", chat)
+		must(t, err)
+		return c.Preview
+	}
+	text := func(id, chat, sender, text string, at int, fromMe bool) {
+		n.event("message", map[string]any{"id": id, "chat": chat, "sender": sender, "fromMe": fromMe, "timestamp": at, "kind": "text", "text": text})
+	}
+	text("M1", testChat, testChat, "helo", 1000, false)
+	n.event("edited", map[string]any{"chat": testChat, "id": "M1", "text": "hello", "timestamp": 1100, "by": testChat})
+	n.event("edited", map[string]any{"chat": testChat, "id": "M1", "text": "helo!", "timestamp": 1050, "by": testChat}) // an older one
+	if m := got(testChat, "M1"); m.Text != "hello" || m.Edited != 1100 || preview(testChat) != "hello" || len(e.rec.all("messageChanged")) != 1 {
+		t.Fatalf("edited = %+v, list says %q", m, preview(testChat))
+	}
+	// The other side can't touch what the person wrote.
+	text("M2", testChat, testSelf+"@s.whatsapp.net", "mine", 2000, true)
+	n.event("deleted", map[string]any{"chat": testChat, "id": "M2", "by": testChat})
+	n.event("edited", map[string]any{"chat": testChat, "id": "M2", "text": "forged", "timestamp": 2100, "by": testChat})
+	if m := got(testChat, "M2"); m.Deleted || m.Text != "mine" {
+		t.Fatalf("forged = %+v", m)
+	}
+	// In a group only the sender edits, and an admin may delete.
+	const group = "120363000000000001@g.us"
+	n.event("chat", map[string]any{"id": group, "name": "Test Group", "group": true, "lastMs": 0})
+	text("G1", group, "1000111@s.whatsapp.net", "one", 3000, false)
+	n.event("edited", map[string]any{"chat": group, "id": "G1", "text": "forged", "timestamp": 3100, "by": "1000222@s.whatsapp.net"})
+	if m := got(group, "G1"); m.Text != "one" {
+		t.Fatalf("somebody else edited it: %+v", m)
+	}
+	n.event("deleted", map[string]any{"chat": group, "id": "G1", "by": "1000222@s.whatsapp.net"})
+	if m := got(group, "G1"); !m.Deleted || m.Text != "" || preview(group) != "deleted" {
+		t.Fatalf("an admin deleted it: %+v, list says %q", m, preview(group))
+	}
+	// An album goes whole, with what people gave it and its files.
+	file := filepath.Join(e.dir, "album.jpg")
+	must(t, os.WriteFile(file, []byte("synthetic"), 0o600))
+	for i, id := range []string{"A", "A|1"} {
+		n.event("message", map[string]any{"id": id, "chat": testChat, "sender": testChat, "timestamp": 4000 + i, "kind": "image", "media": true})
+	}
+	n.event("media", map[string]any{"id": "A|1", "chat": testChat, "path": file})
+	n.event("reaction", map[string]any{"id": "A", "chat": testChat, "sender": testChat, "emoji": "👍", "timestamp": 4100})
+	n.event("deleted", map[string]any{"chat": testChat, "id": "A"})
+	for _, id := range []string{"A", "A|1"} {
+		if m := got(testChat, id); !m.Deleted || m.Media != MediaNone || len(m.Reactions) != 0 {
+			t.Fatalf("album = %+v", m)
+		}
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("a deleted photo's file stayed")
+	}
+	// Both can come before their message.
+	n.event("edited", map[string]any{"chat": testChat, "id": "L1", "text": "later", "timestamp": 5100, "by": testChat})
+	n.event("deleted", map[string]any{"chat": testChat, "id": "L2", "by": testChat})
+	text("L1", testChat, testChat, "latr", 5000, false)
+	text("L2", testChat, testChat, "gone", 5001, false)
+	if a, b := got(testChat, "L1"), got(testChat, "L2"); a.Text != "later" || a.Edited == 0 || !b.Deleted || b.Text != "" {
+		t.Fatalf("after their changes: %+v, %+v", a, b)
+	}
+
+	must(t, e.hub.Edit("whatsapp", testChat, "M2", "mine, better"))
+	if m := got(testChat, "M2"); m.Text != "mine, better" || m.Edited != 2500 {
+		t.Fatalf("own edit = %+v", m)
+	}
+	if code(e.hub.Edit("whatsapp", testChat, "M1", "x")) != CodeBadRequest || code(e.hub.Delete("whatsapp", testChat, "nowhere")) != CodeBadRequest {
+		t.Fatal("only the person's own messages are theirs to change")
+	}
+	n.reactErr = errOffline
+	if e.hub.Delete("whatsapp", testChat, "M2") == nil || got(testChat, "M2").Deleted {
+		t.Fatal("a delete the network refused still stands here")
+	}
+	n.reactErr = nil
+	must(t, e.hub.Delete("whatsapp", testChat, "M2"))
+	if !got(testChat, "M2").Deleted {
+		t.Fatal("own delete")
+	}
+}
+
+func TestSeenAndTyping(t *testing.T) {
+	e := newEnv(t, true)
+	n := e.net()
+	for i, id := range []string{"M1", "M2", "M3"} {
+		n.event("message", map[string]any{"id": id, "chat": testChat, "sender": testSelf, "fromMe": true, "timestamp": 1000 * (i + 1), "kind": "text", "text": id})
+	}
+	before := len(e.rec.all("chat"))
+	// Signal's receipts don't say which chat they're about.
+	n.event("seen", map[string]any{"sender": testChat, "pushName": "Test Person", "ids": []string{"M1", "M2", "elsewhere"}})
+	n.event("seen", map[string]any{"chat": testChat, "sender": testChat, "ids": []string{"M1"}}) // an older one
+	chats := e.rec.all("chat")
+	if len(chats) != before+1 {
+		t.Fatalf("%d chat events, want one more", len(chats)-before)
+	}
+	if c := chats[len(chats)-1].(Chat); c.SeenMs != 2000 || !slices.Equal(c.SeenBy, []string{"Test Person"}) {
+		t.Fatalf("seen = %+v", c)
+	}
+	// Someone who read less than the newest read message isn't named under it.
+	n.event("seen", map[string]any{"chat": testChat, "sender": "1000888@s.whatsapp.net", "pushName": "Second Person", "upToMs": 3500})
+	if c, _, _ := e.store.Chat("whatsapp", testChat); c.SeenMs != 3500 || !slices.Equal(c.SeenBy, []string{"Second Person"}) {
+		t.Fatalf("seen by another = %+v", c)
+	}
+	n.event("typing", map[string]any{"chat": testChat, "sender": testChat, "pushName": "Test Person", "on": true})
+	if got := e.rec.all("typing"); len(got) != 1 || got[0] != (Typing{Network: "whatsapp", Chat: testChat, Sender: testChat, SenderName: "Test Person", Typing: true}) {
+		t.Fatalf("typing = %+v", got)
+	}
+}
+
 func TestMedia(t *testing.T) {
 	e := newEnv(t, true)
 	n := e.net()

@@ -17,7 +17,7 @@ import java.io.File
  * connector's own state and the media. Logging out deletes the whole folder.
  */
 class NetworkStore(context: Context, val network: String, val dir: File) :
-    SQLiteOpenHelper(context, File(dir, "bridge.db").path, null, 3) {
+    SQLiteOpenHelper(context, File(dir, "bridge.db").path, null, 4) {
 
     val mediaDir = File(dir, "media").apply { mkdirs() }
     val outboxDir = File(dir, "outbox").apply { mkdirs() }
@@ -39,7 +39,8 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
                 from_me INTEGER NOT NULL, time_ms INTEGER NOT NULL, kind INTEGER NOT NULL, text TEXT, mime TEXT,
                 file_name TEXT, size INTEGER NOT NULL DEFAULT 0, duration_s INTEGER NOT NULL DEFAULT 0,
                 media_state INTEGER NOT NULL DEFAULT 0, media_path TEXT, history INTEGER NOT NULL DEFAULT 0,
-                reply_to TEXT, local_id TEXT, source TEXT, PRIMARY KEY (chat_id, id))""",
+                reply_to TEXT, local_id TEXT, source TEXT, edited_ms INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, id))""",
         )
         db.execSQL("CREATE INDEX message_time ON message (chat_id, time_ms, id)")
         db.execSQL(
@@ -48,6 +49,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
                 error TEXT, time_ms INTEGER NOT NULL)""",
         )
         createReactions(db)
+        createChanges(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -55,6 +57,11 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE message ADD COLUMN source TEXT")
             db.execSQL("ALTER TABLE chat ADD COLUMN server_id TEXT")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE message ADD COLUMN edited_ms INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE message ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+            createChanges(db)
         }
     }
 
@@ -67,6 +74,15 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
             chat_id TEXT NOT NULL, message_id TEXT NOT NULL, who TEXT NOT NULL, name TEXT, emoji TEXT NOT NULL,
             time_ms INTEGER NOT NULL, PRIMARY KEY (chat_id, message_id, who))""",
     )
+
+    /**
+     * `change` keeps an edit or a delete (without text) that came before its message, as history can bring them. `seen` is
+     * how far each of the others has read the person's messages.
+     */
+    private fun createChanges(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE change (chat_id TEXT NOT NULL, id TEXT NOT NULL, text TEXT, time_ms INTEGER NOT NULL, who TEXT, PRIMARY KEY (chat_id, id))")
+        db.execSQL("CREATE TABLE seen (chat_id TEXT NOT NULL, who TEXT NOT NULL, name TEXT, up_to_ms INTEGER NOT NULL, PRIMARY KEY (chat_id, who))")
+    }
 
     companion object {
         /** A send's state before SendResult's SENT or FAILED. */
@@ -114,6 +130,8 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         val db = writableDatabase
         db.beginTransaction()
         try {
+            waiting(m)?.let { c -> if (c.text != null) m.apply { text = c.text; editedMs = c.atMs } else m.strip() }
+            val from = source.takeUnless { m.deleted }
             val v = ContentValues().apply {
                 put("chat_id", m.chatId)
                 put("id", m.id)
@@ -132,13 +150,15 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
                 put("history", if (m.history) 1 else 0)
                 put("reply_to", m.replyToId)
                 put("local_id", m.localId)
-                put("source", source)
+                put("source", from)
+                put("edited_ms", m.editedMs)
+                put("deleted", if (m.deleted) 1 else 0)
             }
             if (db.insertWithOnConflict("message", null, v, SQLiteDatabase.CONFLICT_IGNORE) == -1L) {
                 if (source != null) {
                     db.execSQL(
                         "UPDATE message SET source = ?, mime = ?, media_state = CASE WHEN media_path IS NULL THEN ? ELSE media_state END " +
-                            "WHERE chat_id = ? AND id = ? AND source IS NULL",
+                            "WHERE chat_id = ? AND id = ? AND source IS NULL AND deleted = 0",
                         arrayOf(source, m.mime, Message.MEDIA_AWAY, m.chatId, m.id),
                     )
                     db.setTransactionSuccessful()
@@ -157,6 +177,108 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         } finally {
             db.endTransaction()
         }
+    }
+
+    /** What a delete leaves of a message. */
+    private fun Message.strip() {
+        deleted = true
+        kind = Message.KIND_TEXT
+        text = null
+        mime = null
+        fileName = null
+        size = 0
+        durationS = 0
+        mediaState = Message.MEDIA_NONE
+        replyToId = null
+        reactions = null
+        editedMs = 0
+    }
+
+    private fun group(chatId: String) =
+        readableDatabase.rawQuery("SELECT type FROM chat WHERE id = ?", arrayOf(chatId)).use { it.moveToFirst() && it.getInt(0) == Chat.TYPE_GROUP }
+
+    /** The change that came before [m], or before the album it is in, if whoever made it may. */
+    private fun waiting(m: Message): Change? =
+        readableDatabase.rawQuery(
+            "SELECT text, time_ms, who FROM change WHERE chat_id = ? AND (id = ? OR (text IS NULL AND substr(?, 1, length(id) + 1) = id || '|')) ORDER BY text IS NULL DESC LIMIT 1",
+            arrayOf(m.chatId, m.id, m.id),
+        ).use { if (it.moveToFirst()) Change(it.getString(0), it.getLong(1), it.getString(2)) else null }?.takeIf { it.fits(m, group(m.chatId)) }
+
+    /**
+     * Applies [change] to message [id], and a delete to the rest of its album, or keeps it until the message comes. Returns
+     * the messages it changed.
+     */
+    fun change(chatId: String, id: String, change: Change): List<String> {
+        val db = writableDatabase
+        val files = ArrayList<String>()
+        val changed = ArrayList<String>()
+        db.beginTransaction()
+        try {
+            val messages = (if (change.text != null) db.rawQuery("SELECT * FROM message WHERE chat_id = ? AND id = ?", arrayOf(chatId, id))
+            else db.rawQuery("SELECT * FROM message WHERE chat_id = ? AND (id = ? OR substr(id, 1, length(?) + 1) = ? || '|')", arrayOf(chatId, id, id, id)))
+                .use { c -> buildList { while (c.moveToNext()) add(c.message() to c.str("media_path")) } }
+            if (messages.isEmpty()) await(db, chatId, id, change)
+            val group = group(chatId)
+            for ((m, path) in messages) {
+                if (m.deleted || !change.fits(m, group) || (change.text != null && (m.editedMs >= change.atMs || m.text == change.text))) continue
+                if (change.text != null) {
+                    db.execSQL("UPDATE message SET text = ?, edited_ms = ? WHERE chat_id = ? AND id = ?", arrayOf(change.text, change.atMs, chatId, m.id))
+                } else {
+                    db.execSQL(
+                        "UPDATE message SET deleted = 1, kind = ${Message.KIND_TEXT}, text = NULL, edited_ms = 0, mime = NULL, file_name = NULL, size = 0, duration_s = 0, " +
+                            "media_state = ${Message.MEDIA_NONE}, media_path = NULL, reply_to = NULL, source = NULL WHERE chat_id = ? AND id = ?",
+                        arrayOf(chatId, m.id),
+                    )
+                    db.execSQL("DELETE FROM reaction WHERE chat_id = ? AND message_id = ?", arrayOf(chatId, m.id))
+                    path?.let(files::add)
+                }
+                // last_ms can also be the chat's own, later than any message, so the preview goes by the newest message.
+                db.execSQL(
+                    "UPDATE chat SET preview = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM message WHERE chat_id = ? AND time_ms > ?)",
+                    arrayOf(change.text, chatId, chatId, m.timeMs),
+                )
+                changed += m.id
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        files.forEach { File(it).delete() }
+        return changed
+    }
+
+    /** Keeps [change] for a message that isn't here yet. A delete is final, and of two edits the newer one counts. */
+    private fun await(db: SQLiteDatabase, chatId: String, id: String, change: Change) {
+        val before = db.rawQuery("SELECT text, time_ms, who FROM change WHERE chat_id = ? AND id = ?", arrayOf(chatId, id))
+            .use { if (it.moveToFirst()) Change(it.getString(0), it.getLong(1), it.getString(2)) else null }
+        if (before != null && (before.text == null || (change.text != null && change.atMs < before.atMs))) return
+        val v = ContentValues().apply {
+            put("chat_id", chatId)
+            put("id", id)
+            put("text", change.text)
+            put("time_ms", change.atMs)
+            put("who", change.by)
+        }
+        db.insertWithOnConflict("change", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** Records how far [who] has read, as [ConnectorSink.seen] says it. Returns the chats where that is news. */
+    fun seen(chatId: String?, who: String, name: String?, ids: List<String>, upToMs: Long): List<String> {
+        val upTo = LinkedHashMap<String, Long>()
+        if (chatId != null && upToMs > 0) upTo[chatId] = upToMs
+        for (id in ids) {
+            readableDatabase.rawQuery("SELECT chat_id, time_ms FROM message WHERE id = ? AND from_me = 1", arrayOf(id)).use {
+                while (it.moveToNext()) {
+                    val chat = it.getString(0)
+                    if (chatId == null || chat == chatId) upTo[chat] = maxOf(upTo[chat] ?: 0, it.getLong(1))
+                }
+            }
+        }
+        val news = upTo.filter { (chat, at) ->
+            at > readableDatabase.rawQuery("SELECT up_to_ms FROM seen WHERE chat_id = ? AND who = ?", arrayOf(chat, who)).use { if (it.moveToFirst()) it.getLong(0) else 0 }
+        }
+        news.forEach { (chat, at) -> writableDatabase.execSQL("INSERT OR REPLACE INTO seen (chat_id, who, name, up_to_ms) VALUES (?, ?, ?, ?)", arrayOf(chat, who, name, at)) }
+        return news.keys.toList()
     }
 
     /**
@@ -275,6 +397,26 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         it.preview = str("preview")
         it.endToEnd = int("e2ee") == 1
         it.serverId = str("server_id")
+        readableDatabase.rawQuery("SELECT kind, from_me, deleted FROM message WHERE chat_id = ? ORDER BY time_ms DESC, id DESC LIMIT 1", arrayOf(it.id)).use { last ->
+            if (last.moveToFirst()) {
+                it.lastKind = last.getInt(0)
+                it.lastFromMe = last.getInt(1) == 1
+                it.lastDeleted = last.getInt(2) == 1
+            }
+        }
+        it.seenMs = readableDatabase.rawQuery("SELECT MAX(up_to_ms) FROM seen WHERE chat_id = ?", arrayOf(it.id)).use { c -> if (c.moveToFirst()) c.getLong(0) else 0 }
+        if (it.seenMs > 0) it.seenBy = seenBy(it.id, it.seenMs)
+    }
+
+    /** Who has read the newest of the person's messages that someone has read, by the name they have or last wrote under. */
+    private fun seenBy(chatId: String, seenMs: Long): Array<String>? {
+        val newest = readableDatabase.rawQuery("SELECT MAX(time_ms) FROM message WHERE chat_id = ? AND from_me = 1 AND time_ms <= CAST(? AS INTEGER)", arrayOf(chatId, "$seenMs"))
+            .use { if (it.moveToFirst()) it.getLong(0) else 0 }
+        return readableDatabase.rawQuery(
+            "SELECT COALESCE(name, (SELECT sender_name FROM message WHERE chat_id = seen.chat_id AND sender_id = seen.who AND sender_name IS NOT NULL ORDER BY time_ms DESC LIMIT 1)) " +
+                "FROM seen WHERE chat_id = ? AND up_to_ms >= CAST(? AS INTEGER) ORDER BY up_to_ms, who",
+            arrayOf(chatId, "$newest"),
+        ).use { c -> buildList { while (c.moveToNext()) c.getString(0)?.let(::add) } }.ifEmpty { null }?.toTypedArray()
     }
 
     private fun Cursor.message() = Message().also {
@@ -297,6 +439,8 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         it.replyToId = str("reply_to")
         it.localId = str("local_id")
         it.reactions = reactions(it.chatId, it.id)
+        it.editedMs = long("edited_ms")
+        it.deleted = int("deleted") == 1
     }
 
     private fun Cursor.reaction() = Reaction().also {

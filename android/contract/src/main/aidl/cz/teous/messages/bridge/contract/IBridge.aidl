@@ -21,7 +21,7 @@ import cz.teous.messages.bridge.contract.ServerNetwork;
  * network that can't do it UnsupportedOperationException. Calls may block on the network: never on the main thread.
  */
 interface IBridge {
-    const int VERSION = 7;
+    const int VERSION = 8;
 
     BridgeInfo info();
     NetworkInfo[] networks();
@@ -75,4 +75,12 @@ interface IBridge {
      * bridge's page then says they arrive through the server instead of asking for a login. Kept across restarts.
      */
     void setServerNetworks(in ServerNetwork[] networks);
+
+    /**
+     * Version 8. Changes the text of one of the person's text messages. Returns once the network has it, and throws
+     * IllegalStateException when it doesn't take it, such as once the time the network allows is over.
+     */
+    void edit(String network, String chatId, String messageId, String text);
+    /** Version 8. Deletes one of the person's messages for everyone, with the rest of its album. Returns and throws as edit() does. */
+    void deleteForEveryone(String network, String chatId, String messageId);
 }

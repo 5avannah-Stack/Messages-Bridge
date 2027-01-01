@@ -138,6 +138,58 @@ func (b *Bridge) React(chatID, messageID, emoji string, remove bool) error {
 	return err
 }
 
+// Edit changes the text of one of the person's text messages.
+func (b *Bridge) Edit(chatID, messageID, text string) error {
+	cli, err := b.connected()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := cli.EditMessage(ctx, &slidetypes.EditMessageRequest{
+		ThreadID: chatID, Body: slidetypes.SensitiveString{Value: text}, OfflineThreadingID: otid(), TargetMessageID: messageID,
+	}); err != nil {
+		return err
+	}
+	b.emit("edited", edited{Chat: chatID, ID: messageID, Text: text, Timestamp: time.Now().UnixMilli()})
+	return nil
+}
+
+// Delete takes one of the person's messages back for everyone, its whole album with it.
+func (b *Bridge) Delete(chatID, messageID string) error {
+	cli, err := b.connected()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	t, err := b.known(ctx, cli, chatID)
+	if err != nil {
+		return err
+	}
+	_, err = cli.UnsendMessage(ctx, &slidetypes.UnsendMessageRequest{MessageID: whole(messageID), SendData: slidetypes.SendData{ThreadID: t.longID}})
+	if err != nil {
+		return err
+	}
+	b.emit("deleted", deleted{Chat: chatID, ID: whole(messageID)})
+	return nil
+}
+
+// known is a thread with its long id, asked of Instagram when the bridge hasn't read the thread yet.
+func (b *Bridge) known(ctx context.Context, cli client, chatID string) (threadIDs, error) {
+	if t := b.thread(chatID); t.longID != "" {
+		return t, nil
+	}
+	resp, err := cli.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(chatID))
+	if err != nil {
+		return threadIDs{}, err
+	} else if resp.ThreadInfo.AsIGDirectThread == nil {
+		return threadIDs{}, errors.New("chat not found")
+	}
+	b.onThread(resp.ThreadInfo.AsIGDirectThread)
+	return b.thread(chatID), nil
+}
+
 // MarkRead marks a chat read up to a message, here and for the others, as Instagram's web client does: the read, then
 // its validation with the message's time.
 func (b *Bridge) MarkRead(chatID, messageID string, timestampMs int64) error {
@@ -147,16 +199,9 @@ func (b *Bridge) MarkRead(chatID, messageID string, timestampMs int64) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	t := b.thread(chatID)
-	if t.longID == "" {
-		resp, err := cli.GetThread(ctx, slidetypes.MakeGetThreadInfoRequest(chatID))
-		if err != nil {
-			return err
-		} else if resp.ThreadInfo.AsIGDirectThread == nil {
-			return errors.New("chat not found")
-		}
-		b.onThread(resp.ThreadInfo.AsIGDirectThread)
-		t = b.thread(chatID)
+	t, err := b.known(ctx, cli, chatID)
+	if err != nil {
+		return err
 	}
 	meta := slidetypes.MarkReadMetadata{IGThreadIGID: t.longID}
 	if _, err := cli.MarkRead(ctx, &slidetypes.MarkReadRequest{Metadata: meta, Data: slidetypes.MarkReadData{MessageID: messageID, ItemID: ptr.Ptr("")}}); err != nil {

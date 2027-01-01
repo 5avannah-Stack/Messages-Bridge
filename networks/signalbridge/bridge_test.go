@@ -445,6 +445,78 @@ func TestReactionsNameTheirMessage(t *testing.T) {
 	}
 }
 
+func TestAnEditedMessageKeepsItsID(t *testing.T) {
+	b, r := linkedBridge(t)
+	in := func(sender uuid.UUID, evt signalpb.ChatEventContent) {
+		b.handle(&events.ChatEvent{Info: events.MessageInfo{Sender: sender, ChatID: friend.String()}, Event: evt})
+	}
+	edit := func(target, ts uint64, text string) *signalpb.EditMessage {
+		return &signalpb.EditMessage{TargetSentTimestamp: proto.Uint64(target), DataMessage: &signalpb.DataMessage{Timestamp: proto.Uint64(ts), Body: proto.String(text)}}
+	}
+	first := messageID(friend, 10)
+	in(friend, edit(10, 20, "better"))
+	in(friend, edit(20, 30, "best"))
+	for _, want := range []edited{{Chat: friend.String(), ID: first, Text: "better", Timestamp: 20}, {Chat: friend.String(), ID: first, Text: "best", Timestamp: 30}} {
+		var got edited
+		if r.nextOf(t, "edited", &got); got != want {
+			t.Fatalf("edited %+v", got)
+		}
+	}
+	// Signal names it by its newest time from here on, whoever does what to it.
+	in(friend, &signalpb.DataMessage{Timestamp: proto.Uint64(40), Body: proto.String("an answer"), Quote: &signalpb.DataMessage_Quote{Id: proto.Uint64(30), AuthorAciBinary: friend[:]}})
+	var m message
+	if r.nextOf(t, "message", &m); m.ReplyTo != first {
+		t.Fatalf("answers %q", m.ReplyTo)
+	}
+	var sent []*signalpb.Content
+	stub(t, &deliver, func(_ context.Context, _ *signalmeow.Client, _ string, content *signalpb.Content) error {
+		sent = append(sent, content)
+		return nil
+	})
+	if err := b.React(friend.String(), first, "👍", false); err != nil || sent[0].GetDataMessage().GetReaction().GetTargetSentTimestamp() != 30 {
+		t.Fatalf("reacted to %+v: %v", sent, err)
+	}
+	in(friend, &signalpb.DataMessage{Timestamp: proto.Uint64(50), Delete: &signalpb.DataMessage_Delete{TargetSentTimestamp: proto.Uint64(30)}})
+	var d deleted
+	if r.nextOf(t, "deleted", &d); d != (deleted{Chat: friend.String(), ID: first}) {
+		t.Fatalf("deleted %+v", d)
+	}
+
+	// The person's own: edited twice, read, then deleted with the photos beside it.
+	own := messageID(self, 100)
+	for _, text := range []string{"one", "two"} {
+		if err := b.Edit(friend.String(), own, text, messageID(friend, 5)); err != nil {
+			t.Fatal(err)
+		}
+		var got edited
+		if r.nextOf(t, "edited", &got); got.ID != own || got.Text != text {
+			t.Fatalf("own edit %+v", got)
+		}
+	}
+	one, two := sent[1].GetEditMessage(), sent[2].GetEditMessage()
+	if one.GetTargetSentTimestamp() != 100 || two.GetTargetSentTimestamp() != one.GetDataMessage().GetTimestamp() || two.GetDataMessage().GetQuote().GetId() != 5 {
+		t.Fatalf("sent edits %+v, %+v", one, two)
+	}
+	newest := two.GetDataMessage().GetTimestamp()
+	b.handle(&events.Receipt{Sender: friend, Content: &signalpb.ReceiptMessage{Type: signalpb.ReceiptMessage_DELIVERY.Enum(), Timestamp: []uint64{newest}}})
+	b.handle(&events.Receipt{Sender: friend, Content: &signalpb.ReceiptMessage{Type: signalpb.ReceiptMessage_READ.Enum(), Timestamp: []uint64{newest}}})
+	var s seen
+	if r.nextOf(t, "seen", &s); s.Sender != friend.String() || s.Name != "Synthetic Friend" || s.Chat != "" || len(s.IDs) != 1 || s.IDs[0] != own {
+		t.Fatalf("seen %+v", s)
+	}
+	if err := b.Delete(friend.String(), own+"|1"); err != nil || sent[3].GetDataMessage().GetDelete().GetTargetSentTimestamp() != newest {
+		t.Fatalf("deleted %+v: %v", sent[3], err)
+	}
+	if r.nextOf(t, "deleted", &d); d.ID != own {
+		t.Fatalf("own delete %+v", d)
+	}
+	in(friend, &signalpb.TypingMessage{Action: signalpb.TypingMessage_STARTED.Enum()})
+	var w typing
+	if r.nextOf(t, "typing", &w); w != (typing{Chat: friend.String(), Sender: friend.String(), Name: "Synthetic Friend", On: true}) {
+		t.Fatalf("typing %+v", w)
+	}
+}
+
 func TestSendWithoutConnectionFails(t *testing.T) {
 	b, _ := linkedBridge(t)
 	if _, err := b.SendText(friend.String(), "synthetic", ""); !errors.Is(err, ErrNotConnected) {

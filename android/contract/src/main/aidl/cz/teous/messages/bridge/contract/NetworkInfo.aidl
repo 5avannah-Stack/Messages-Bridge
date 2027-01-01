@@ -13,6 +13,8 @@ parcelable NetworkInfo {
     const int CAP_GROUPS = 16;
     const int CAP_REACTIONS = 32;       // react() works, and messages carry their reactions (version 4)
     const int CAP_REPLIES = 64;         // send() takes replyToId (version 4)
+    const int CAP_EDIT = 128;           // edit() works (version 8)
+    const int CAP_DELETE = 256;         // deleteForEveryone() works (version 8)
 
     String id;
     String name;

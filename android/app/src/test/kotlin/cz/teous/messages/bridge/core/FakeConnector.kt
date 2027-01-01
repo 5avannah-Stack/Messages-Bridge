@@ -16,7 +16,7 @@ class FakeConnector(val dir: File, val sink: ConnectorSink) : Connector {
         id = ID
         name = "Fake"
         loginFlows = arrayOf(LoginFlow().apply { id = "code"; name = "Code" })
-        capabilities = NetworkInfo.CAP_MEDIA or NetworkInfo.CAP_REACTIONS or NetworkInfo.CAP_REPLIES
+        capabilities = NetworkInfo.CAP_MEDIA or NetworkInfo.CAP_REACTIONS or NetworkInfo.CAP_REPLIES or NetworkInfo.CAP_EDIT or NetworkInfo.CAP_DELETE
         maxMediaBytes = 1_000
     }
     override val wakePackages = setOf("org.example.fake")
@@ -74,6 +74,16 @@ class FakeConnector(val dir: File, val sink: ConnectorSink) : Connector {
     override fun react(chatId: String, message: Message, emoji: String, remove: Boolean) {
         if (failSend) throw IllegalStateException("synthetic failure")
         calls += "${if (remove) "unreact" else "react"} ${message.id} $emoji"
+    }
+
+    override fun edit(chatId: String, message: Message, text: String) {
+        if (failSend) throw IllegalStateException("synthetic failure")
+        sink.change(chatId, message.id, Change(text, message.timeMs + 500, null))
+    }
+
+    override fun delete(chatId: String, message: Message) {
+        if (failSend) throw IllegalStateException("synthetic failure")
+        sink.change(chatId, message.id, Change(null, 0, null))
     }
 
     /** What its servers have, by source. */

@@ -45,4 +45,8 @@ parcelable Message {
     @nullable String localId;
     /** Version 4. Its reactions, oldest first, one per person; null when it has none. */
     @nullable Reaction[] reactions;
+    /** Version 8. When its text was last changed; 0 for never. */
+    long editedMs;
+    /** Version 8. It was deleted for everyone: only who sent it and when is left. */
+    boolean deleted;
 }

@@ -46,7 +46,7 @@ isn't JSON is answered with `"id": null` and `bad_request`; an unknown method wi
 
 | Method | Params | Result |
 |---|---|---|
-| `info` | | `{"version": "0.3.0", "protocol": 2, "networks": ["whatsapp", "signal"]}` |
+| `info` | | `{"version": "0.4.0", "protocol": 3, "networks": ["whatsapp", "signal"]}` |
 | `accounts` | | `[Account]`, one per network, linked or not |
 | `startLogin` | `{network}` | `LoginStep` |
 | `cancelLogin` | `{network}` | `null` |
@@ -57,6 +57,8 @@ isn't JSON is answered with `"id": null` and `bad_request`; an unknown method wi
 | `history` | `{network, chat, beforeMs, beforeId, limit}` | `{"messages": [Message], "more": bool}`, newest first, older than the anchor; `beforeMs` and `beforeId` omitted (or 0 and empty) for the newest page |
 | `send` | `{network, chat, text, localId, replyTo, file}` | `null` at once; the outcome comes as a `send` event. `localId` is required and unique per network. `replyTo` is the id of the message it answers, if any. `file` is `{path, kind, mime, name, seconds}`, with kind `image`, `video`, `audio`, `voice` or `file` and `text` as its caption; the file at `path` has to stay until the `send` event, and the helper keeps a copy of its own |
 | `react` | `{network, chat, messageId, emoji}` | `null` once the network has it, in place of the person's reaction before it; an empty `emoji` takes that one back. `offline` when the network can't be reached within 30 seconds |
+| `edit` | `{network, chat, messageId, text}` | `null` once the network has it. Only the person's own text messages; a caption answers `unsupported`. An error when the network doesn't take it, such as once the time it allows is over |
+| `delete` | `{network, chat, messageId}` | `null` once the network has it: one of the person's messages is deleted for everyone, with the rest of its album on Signal |
 | `media` | `{network, chat, messageId}` | `{path, mime}`: the message's file in the helper's folder, to read and never to change. One that isn't here is fetched first, which takes as long as the network does. `gone` when nobody has it any more, or the message came before the helper kept where its file is |
 | `markRead` | `{network, chat, messageId}` | `null` |
 
@@ -73,9 +75,9 @@ isn't linked; `markRead` answers `bad_request` for a message the helper doesn't 
 Account   {network, linked, accountId, name, phone, state, error, standby, connected}
           state: "logged_out" | "connecting" | "connected" | "sleeping" | "bad_credentials" | "transient_disconnect"
 LoginStep {network, type: "qr" | "complete" | "failed", qr, error}
-Chat      {network, id, name, group, phone, lastMs, unread, endToEnd, preview, previewFromMe}
+Chat      {network, id, name, group, phone, lastMs, unread, endToEnd, preview, previewFromMe, seenMs, seenBy}
 Message   {network, chat, id, sender, senderName, senderPhone, fromMe, timestamp, kind, text, replyTo, history,
-           localId, mime, fileName, size, seconds, media, reactions}
+           localId, mime, fileName, size, seconds, media, reactions, edited, deleted}
           kind: "text" | "image" | "video" | "audio" | "voice" | "file" | "sticker" | "other"
           media: "" | "ready" | "away" | "gone"
 Reaction  {sender, senderName, fromMe, emoji, timestamp}
@@ -84,7 +86,7 @@ Reaction  {sender, senderName, fromMe, emoji, timestamp}
 Phone numbers (`Account.phone`, `Chat.phone`, `Message.senderPhone`) are international digits without `+`, as the
 networks give them. `Account.accountId` is WhatsApp's JID or Signal's ACI; `Account.name` is empty, since neither
 network tells a linked device its own name. `Chat.preview` is the newest message's text, or its kind (such as
-`image`) when it has none, `""` before any message, and `previewFromMe` says who sent it. Empty strings stand for
+`image`) when it has none, `"deleted"` for one deleted for everyone, `""` before any message, and `previewFromMe` says who sent it. Empty strings stand for
 missing values throughout. WhatsApp's "replaced" (another client took the session) and Signal's fatal errors show
 as `transient_disconnect` with the reason in `error`; a network that ends the link shows as `bad_credentials` until
 `logout`.
@@ -92,6 +94,11 @@ as `transient_disconnect` with the reason in `error`; a network that ends the li
 `Message.media` says where its file is: none at all (`""`, also a message a helper before 0.3.0 kept), saved here
 (`ready`), to be fetched by `media` (`away`), or lost (`gone`). A live file downloads by itself, and a `messageChanged`
 event says when it's here. Several photos sent together are a message each, as on the phone (`OVERVIEW.md`).
+
+`Message.edited` is when its text was last changed, in ms, or 0. A `deleted` one keeps only its sender and time.
+
+`Chat.seenMs` is how far someone else has read the person's messages, as a message's time, and 0 while nobody has.
+`Chat.seenBy` names who has read the newest of those, where a name is known.
 
 `Message.reactions` lists one per person, oldest first. `senderName` is the name its sender last wrote under in that chat,
 and `sender` is empty for the person's own.
@@ -104,7 +111,8 @@ and `sender` is empty for the person's own.
 | `login` | `LoginStep` | A login's next step: a renewed QR code, `complete` or `failed`. |
 | `chat` | `Chat` | A chat is new or changed. |
 | `message` | `Message` | A message arrived, live, from another of T's devices, or from history (`history: true`). A live one is followed by its chat's `chat` event. |
-| `messageChanged` | `Message` | Something about a message it already has changed: its reactions, or its media. |
+| `messageChanged` | `Message` | Something about a message it already has changed: its reactions, its media, its text, or it was deleted. |
+| `typing` | `{network, chat, sender, senderName, typing}` | Someone is writing, or stopped. Nothing says when they just leave, so the client ends it after a while by itself. Only Signal tells; WhatsApp does only for a device that shows itself online. |
 | `send` | `{localId, network, chat, id, ok, error}` | A `send` ended. A sent text first comes back as a `message` with `fromMe: true` and its `localId`, then its chat's `chat` event with the new `lastMs` and preview, as on the phone (`CONTRACT.md`, Sending). A send that can't connect within 30 seconds ends with `error: "offline"`; one the helper was stopped in the middle of ends with `"interrupted"` when it next starts. |
 | `read` | `{network, chat, messageId}` | Read up to there on another device. |
 

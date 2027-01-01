@@ -27,6 +27,10 @@ import (
 //	media       media                   a message's media is saved, or failed
 //	read        {chat, id}              read up to id on another of the person's devices
 //	reaction    reaction                someone reacted to a message, or took it back
+//	edited      edited                  a message's text was changed
+//	deleted     deleted                 a message was deleted for everyone
+//	seen        seen                    someone else read the person's messages
+//	typing      typing                  someone is writing, or stopped
 
 type state struct {
 	State  string `json:"state"`
@@ -108,6 +112,39 @@ type read struct {
 	ID   string `json:"id"`
 }
 
+// edited gives a message's new text. By is who changed it, "me" for the person, and empty where the network itself lets
+// only its sender do that.
+type edited struct {
+	Chat      string `json:"chat"`
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	Timestamp int64  `json:"timestamp,omitempty"`
+	By        string `json:"by,omitempty"`
+}
+
+// deleted names a message deleted for everyone, and the rest of its album with it. By is as in edited.
+type deleted struct {
+	Chat string `json:"chat"`
+	ID   string `json:"id"`
+	By   string `json:"by,omitempty"`
+}
+
+// seen says how far someone else has read the person's messages: up to the newest of IDs, or up to UpToMs.
+type seen struct {
+	Chat   string   `json:"chat,omitempty"`
+	Sender string   `json:"sender"`
+	Name   string   `json:"pushName,omitempty"`
+	IDs    []string `json:"ids,omitempty"`
+	UpToMs int64    `json:"upToMs,omitempty"`
+}
+
+type typing struct {
+	Chat   string `json:"chat"`
+	Sender string `json:"sender"`
+	Name   string `json:"pushName,omitempty"`
+	On     bool   `json:"on"`
+}
+
 // handle turns whatsmeow's events into the few the app needs.
 func (b *Bridge) handle(evt any) {
 	switch v := evt.(type) {
@@ -140,6 +177,13 @@ func (b *Bridge) handle(evt any) {
 	case *events.Receipt:
 		if v.IsFromMe && (v.Type == types.ReceiptTypeRead || v.Type == types.ReceiptTypeReadSelf) && len(v.MessageIDs) > 0 {
 			b.emit("read", read{Chat: v.Chat.String(), ID: v.MessageIDs[len(v.MessageIDs)-1]})
+		} else if !v.IsFromMe && v.Type == types.ReceiptTypeRead {
+			b.emit("seen", seen{Chat: v.Chat.String(), Sender: v.Sender.ToNonAD().String(), Name: b.nameOf(v.Sender.ToNonAD()), IDs: v.MessageIDs})
+		}
+	case *events.ChatPresence:
+		// WhatsApp tells this only to a device that shows itself online, which the bridge doesn't.
+		if !v.IsFromMe {
+			b.emit("typing", typing{Chat: v.Chat.String(), Sender: v.Sender.ToNonAD().String(), Name: b.nameOf(v.Sender.ToNonAD()), On: v.State == types.ChatPresenceComposing})
 		}
 	case *events.MediaRetry:
 		b.onMediaRetry(v)
@@ -156,12 +200,15 @@ func (b *Bridge) onMessage(v *events.Message, history bool, given ...*waWeb.Reac
 		b.emit("reaction", *r)
 		return
 	}
+	if b.onChange(v) {
+		return
+	}
 	m, downloadable := b.describe(v)
 	for _, x := range given {
 		m.Reactions = append(m.Reactions, historyReaction(v.Info.Chat, x))
 	}
 	if m.Kind == "other" && m.Text == "" {
-		// Edits, deletes, protocol messages: not in this version.
+		// Protocol messages and the like.
 		return
 	}
 	m.History = history
@@ -183,6 +230,49 @@ func (b *Bridge) onMessage(v *events.Message, history bool, given ...*waWeb.Reac
 	if m.Media {
 		go b.fetchMedia(m, downloadable)
 	}
+}
+
+// onChange reports an edit or a delete, and whether v was nothing else. An edit in a history sync comes as the message
+// itself with its new text, so it's told as both: the message may not be here yet, or may be here as it was.
+func (b *Bridge) onChange(v *events.Message) bool {
+	by := "me"
+	if !v.Info.IsFromMe {
+		by = v.Info.Sender.ToNonAD().String()
+	}
+	edit := func(id string, msg *waE2E.Message) {
+		m, _ := b.describe(&events.Message{Info: v.Info, Message: msg})
+		if m.Text != "" {
+			b.emit("edited", edited{Chat: v.Info.Chat.String(), ID: id, Text: m.Text, Timestamp: v.Info.Timestamp.UnixMilli(), By: by})
+		}
+	}
+	msg, target := v.Message, v.Message.GetSecretEncryptedMessage().GetTargetMessageKey().GetID()
+	if v.Message.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_MESSAGE_EDIT {
+		plain, err := b.cli.DecryptSecretEncryptedMessage(context.Background(), v)
+		if err != nil {
+			return true
+		}
+		if msg = plain; plain.GetEditedMessage().GetMessage() != nil {
+			msg = plain.GetEditedMessage().GetMessage()
+		}
+		if msg.GetProtocolMessage() == nil {
+			edit(target, msg)
+			return true
+		}
+	}
+	if p := msg.GetProtocolMessage(); p.GetKey().GetID() != "" {
+		switch p.GetType() {
+		case waE2E.ProtocolMessage_REVOKE:
+			b.emit("deleted", deleted{Chat: v.Info.Chat.String(), ID: p.GetKey().GetID(), By: by})
+			return true
+		case waE2E.ProtocolMessage_MESSAGE_EDIT:
+			edit(p.GetKey().GetID(), p.GetEditedMessage())
+			return true
+		}
+	}
+	if v.IsEdit {
+		edit(v.Info.ID, v.Message)
+	}
+	return false
 }
 
 // onHistory stores the chats a history sync carries, with their messages. The sync after pairing replaces the unread
@@ -276,7 +366,7 @@ func (b *Bridge) describe(v *events.Message) (message, whatsmeow.DownloadableMes
 	m := message{
 		ID:          v.Info.ID,
 		Chat:        v.Info.Chat.String(),
-		Sender:      v.Info.Sender.String(),
+		Sender:      v.Info.Sender.ToNonAD().String(),
 		SenderPhone: b.phoneOf(context.Background(), v.Info.Sender),
 		FromMe:      v.Info.IsFromMe,
 		Timestamp:   v.Info.Timestamp.UnixMilli(),

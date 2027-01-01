@@ -80,6 +80,8 @@ type client interface {
 	SendMessage(ctx context.Context, req *slidetypes.SendTextRequest) (*slidetypes.SendTextResponse, error)
 	SendMedia(ctx context.Context, req *slidetypes.SendMediaRequest) (*slidetypes.SendMediaResponse, error)
 	SendReaction(ctx context.Context, req *slidetypes.CreateReactionRequest) (*slidetypes.SendReactionResponse, error)
+	EditMessage(ctx context.Context, req *slidetypes.EditMessageRequest) (*slidetypes.EditMessageResponse, error)
+	UnsendMessage(ctx context.Context, req *slidetypes.UnsendMessageRequest) (*slidetypes.UnsendMessageResponse, error)
 	MarkRead(ctx context.Context, req *slidetypes.MarkReadRequest) (*slidetypes.MarkReadResponse, error)
 	MarkReadValidation(ctx context.Context, req *slidetypes.MarkReadRequest) (*slidetypes.MarkReadValidationResponse, error)
 }
@@ -351,6 +353,11 @@ func (b *Bridge) createTables() error {
 			log_id TEXT PRIMARY KEY,
 			msg    TEXT NOT NULL,
 			sender INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS bridge_person ( -- typing names people by another number than their messages do
+			id   TEXT PRIMARY KEY,
+			fbid INTEGER NOT NULL,
+			name TEXT NOT NULL
 		);`)
 	if err != nil {
 		return fmt.Errorf("bridge tables: %w", err)

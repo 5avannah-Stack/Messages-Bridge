@@ -166,6 +166,10 @@ func (s *Server) call(hub *Hub, method string, raw json.RawMessage) (any, error)
 		return nil, hub.Send(p.Network, p.Chat, Draft{Text: p.Text, LocalID: p.LocalID, ReplyTo: p.ReplyTo, File: p.File})
 	case "react":
 		return nil, hub.React(p.Network, p.Chat, p.MessageID, p.Emoji)
+	case "edit":
+		return nil, hub.Edit(p.Network, p.Chat, p.MessageID, p.Text)
+	case "delete":
+		return nil, hub.Delete(p.Network, p.Chat, p.MessageID)
 	case "media":
 		return hub.Media(p.Network, p.Chat, p.MessageID)
 	case "markRead":

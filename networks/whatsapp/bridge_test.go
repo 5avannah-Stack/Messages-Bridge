@@ -251,7 +251,7 @@ func TestTextMessagesBecomeEvents(t *testing.T) {
 	b.handle(incoming("A1", friend, friend, &waE2E.Message{Conversation: proto.String("plain")}))
 	b.handle(incoming("A2", group, friend, &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 		Text: proto.String("a reply"), ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("A1")}}}))
-	b.handle(incoming("A3", friend, friend, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_REVOKE.Enum()}}))
+	b.handle(incoming("A3", friend, friend, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_EPHEMERAL_SETTING.Enum()}}))
 
 	// A person's first live message names their chat with their push name.
 	var named chat
@@ -273,7 +273,42 @@ func TestTextMessagesBecomeEvents(t *testing.T) {
 	n := len(r.events)
 	r.mu.Unlock()
 	if n != 3 {
-		t.Fatalf("a delete is out of scope but made %d events", n-3)
+		t.Fatalf("a setting is no message but made %d events", n-3)
+	}
+}
+
+func TestEditsAndDeletesNameTheirMessage(t *testing.T) {
+	b, r, _ := open(t)
+	change := func(kind waE2E.ProtocolMessage_Type, text string) *waE2E.Message {
+		p := &waE2E.ProtocolMessage{Type: kind.Enum(), Key: &waCommon.MessageKey{ID: proto.String("A1")}}
+		if text != "" {
+			p.EditedMessage = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text)}}
+		}
+		return &waE2E.Message{ProtocolMessage: p}
+	}
+	b.handle(incoming("E1", group, friend, change(waE2E.ProtocolMessage_MESSAGE_EDIT, "better")))
+	var e edited
+	if r.nextOf(t, "edited", &e); e != (edited{Chat: group.String(), ID: "A1", Text: "better", Timestamp: 1_800_000_000_000, By: friend.String()}) {
+		t.Fatalf("edited = %+v", e)
+	}
+	mine := incoming("E2", friend, self, change(waE2E.ProtocolMessage_REVOKE, ""))
+	mine.Info.IsFromMe = true
+	b.handle(mine)
+	var d deleted
+	if r.nextOf(t, "deleted", &d); d != (deleted{Chat: friend.String(), ID: "A1", By: "me"}) {
+		t.Fatalf("deleted = %+v", d)
+	}
+	r.mu.Lock()
+	n := len(r.events)
+	r.mu.Unlock()
+	if n != 2 {
+		t.Fatalf("a change isn't a message: %d events", n)
+	}
+	if err := b.Edit(friend.String(), "A1", "x"); !errors.Is(err, ErrNotPaired) {
+		t.Fatalf("edited without a device: %v", err)
+	}
+	if err := b.Delete(friend.String(), "A1"); !errors.Is(err, ErrNotPaired) {
+		t.Fatalf("deleted without a device: %v", err)
 	}
 }
 
@@ -456,10 +491,9 @@ func TestReadOnAnotherDeviceIsReported(t *testing.T) {
 	if got.Chat != friend.String() || got.ID != "R2" {
 		t.Fatalf("read = %+v", got)
 	}
-	select {
-	case e := <-r.got:
-		t.Fatalf("their read receipt isn't mine: %+v", e)
-	case <-time.After(100 * time.Millisecond):
+	var theirs seen
+	if r.nextOf(t, "seen", &theirs); theirs.Chat != friend.String() || theirs.Sender != friend.String() || len(theirs.IDs) != 1 || theirs.IDs[0] != "R3" {
+		t.Fatalf("seen = %+v", theirs)
 	}
 }
 
