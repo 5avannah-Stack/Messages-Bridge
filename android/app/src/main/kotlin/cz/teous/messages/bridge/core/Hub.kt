@@ -12,6 +12,7 @@ import cz.teous.messages.bridge.contract.IBridgeListener
 import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
+import cz.teous.messages.bridge.contract.Person
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.contract.SendResult
@@ -338,6 +339,30 @@ class Hub(
         } finally {
             slot.fetching.remove("$chatId\n$messageId")
         }
+    }
+
+    /** Asks the network on the caller's thread, as [fetch] does. */
+    fun people(network: String, chatId: String): List<Person> {
+        val slot = slot(network)
+        check(slot.connector.isLoggedIn) { "not logged in" }
+        require(slot.store.chat(chatId)?.type == Chat.TYPE_GROUP) { "not a group" }
+        hold(slot, HOLD_CONNECT_MS)
+        // The connect the hold started comes first there.
+        FutureTask {}.also(slot.link::execute).get()
+        return told(slot, "people") { slot.connector.people(chatId) }
+    }
+
+    fun openPicture(network: String, id: String): ParcelFileDescriptor? {
+        val slot = slot(network)
+        check(slot.connector.isLoggedIn) { "not logged in" }
+        return told(slot, "picture") { slot.connector.picture(id)?.let { ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) } }
+    }
+
+    private fun <T> told(slot: Slot, what: String, ask: () -> T): T = try {
+        ask()
+    } catch (e: Exception) {
+        Log.w(TAG, "${slot.id}: $what failed (${e.javaClass.simpleName})")
+        throw IllegalStateException(e.message ?: e.javaClass.simpleName)
     }
 
     // Writing

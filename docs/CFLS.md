@@ -38,6 +38,9 @@ Latest release: 0.1.0 (beta).
   they're opened, and a live photo that failed to download can be opened again too. An Instagram album brings all its photos
   and videos, not only the first, and albums in Signal's history are whole. Contract version 7 (`MEDIA_AWAY`,
   `Chat.serverId`). Needs the Messages release that asks for them; with an older one the label stays.
+- Who is in a group, with its admins, and the pictures of chats and people, on all three networks. A group's page couldn't
+  say who is in it, and a chat only the phone has showed initials. Contract version 10 (`people`, `openPicture`) and
+  Messages Standby 0.7.0 with protocol 5. Tested with made-up people, not with a real account.
 - A link in a WhatsApp or Signal message comes with the card the sender's app made for it: the page's name, its description
   and, from WhatsApp, a small picture. No website is asked, so nobody learns who reads the message. Contract version 9
   (`Message.link`) and Messages Standby 0.6.0. Cards come with messages that arrive from now on.

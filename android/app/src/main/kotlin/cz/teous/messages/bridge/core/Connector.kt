@@ -5,6 +5,7 @@ import cz.teous.messages.bridge.contract.Chat
 import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
+import cz.teous.messages.bridge.contract.Person
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.Typing
 import java.io.File
@@ -50,6 +51,12 @@ interface Connector {
      * [MediaGone] when nobody has it any more.
      */
     fun fetchMedia(message: Message, source: String): File
+
+    /** Who is in the group [chatId]. Blocks while it asks the network. */
+    fun people(chatId: String): List<Person>
+
+    /** The picture of a chat or a person, fetched when it's older than a day and the network is connected; null without one. */
+    fun picture(id: String): File?
 
     /** Read receipts for [message] and everything before it in [chatId]. */
     fun markRead(chatId: String, message: Message)

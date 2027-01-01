@@ -63,6 +63,8 @@ isn't JSON is answered with `"id": null` and `bad_request`; an unknown method wi
 | `edit` | `{network, chat, messageId, text}` | `null` once the network has it. Only the person's own text messages; a caption answers `unsupported`. An error when the network doesn't take it, such as once the time it allows is over |
 | `delete` | `{network, chat, messageId}` | `null` once the network has it: one of the person's messages is deleted for everyone, with the rest of its album on Signal |
 | `media` | `{network, chat, messageId}` | `{path, mime}`: the message's file in the helper's folder, to read and never to change. One that isn't here is fetched first, which takes as long as the network does. `gone` when nobody has it any more, or the message came before the helper kept where its file is |
+| `people` | `{network, chat}` | `[Person]`, who is in a group now. It asks the network, connecting it first; `offline` when that takes over 30 seconds, `bad_request` for a chat that isn't a group |
+| `picture` | `{network, id}` | `{path}`: the picture of a chat, or of somebody by their `sender`, in the helper's folder, to read and never to change; `""` without one. It never connects a network that sleeps, and then gives the one from before. The network is asked for each at most once a day, one at a time |
 | `markRead` | `{network, chat, messageId}` | `null` |
 | `listen` | `{on}` | `null`. Only with `--phone`: while it's on, every network that isn't on standby stays connected. Off at each start |
 | `wake` | `{network, seconds}` | `null`; stays connected that long from now, 300 at most, as when the network's own app on the phone got something. One on standby skips it, unless it hasn't been connected for 24 hours |
@@ -92,6 +94,7 @@ Message   {network, chat, id, sender, senderName, senderPhone, fromMe, timestamp
           media: "" | "ready" | "away" | "gone"
 Reaction  {sender, senderName, fromMe, emoji, timestamp}
 Link      {url, title, text, image}, or null
+Person    {id, name, phone, admin, me}
 ```
 
 Phone numbers (`Account.phone`, `Chat.phone`, `Message.senderPhone`) are international digits without `+`, as the

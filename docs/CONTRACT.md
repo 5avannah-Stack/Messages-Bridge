@@ -63,6 +63,8 @@ Calls block and may wait on the network, so Messages makes them off the main thr
 | `message(network, chatId, messageId)` | Version 4. One message, such as the one a reply answers, or `null`. |
 | `edit(network, chatId, messageId, text)` | Version 8, with `CAP_EDIT`. Changes the text of one of the person's text messages; a caption can't be changed. Returns once the network has it, and throws `IllegalStateException` when it doesn't take it. The time a network allows is the network's: WhatsApp 15 minutes, Signal a day, Instagram 15 minutes. |
 | `deleteForEveryone(network, chatId, messageId)` | Version 8, with `CAP_DELETE`. Deletes one of the person's messages for everyone. Photos of one album are one message on Signal and Instagram, so they go together. WhatsApp allows it for about 2 days, Signal for a day, Instagram any time. |
+| `people(network, chatId)` | Version 10. Who is in a group now, with its admins and the person themselves. It asks the network, which connects for it, and throws `IllegalStateException` when it can't. |
+| `openPicture(network, id)` | Version 10. The picture of a chat, or of somebody by their `senderId`, as a read-only `ParcelFileDescriptor`, or `null` without one. It never connects a network that sleeps, since a list of chats asks for many at once: what was fetched before is there. The network is asked for each at most once a day, one at a time. |
 | `setServerNetworks(networks)` | Version 6. The networks the person has on their own server, and whether it delivers each now (The person's own server). |
 
 ### Login
@@ -187,5 +189,5 @@ Android first whether the installed Messages answers the intent, and opens Messa
   `Chat.serverId`. Version 8 added `edit`, `deleteForEveryone`, `CAP_EDIT`, `CAP_DELETE`, `TYPE_CHANGED` with
   `Message.editedMs` and `Message.deleted`, `TYPE_TYPING` with `Typing`, `Chat.seenMs` and `Chat.seenBy`, and what the
   newest message is, for the list: `Chat.lastKind`, `lastFromMe`, `lastDeleted`. Version 9 added `Message.link` with
-  `LinkPreview`, the card the sender's app made for an address in the text.
+  `LinkPreview`, the card the sender's app made for an address in the text. Version 10 added `people` with `Person`, and `openPicture`.
 - A change lands in this repo and in Messages' copy (`android/app/src/main/aidl` and the Kotlin file) on the same day.

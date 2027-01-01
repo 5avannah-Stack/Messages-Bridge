@@ -108,6 +108,9 @@ class SignalConnector(private val dir: File, private val sink: ConnectorSink) : 
     override fun fetchMedia(message: Message, source: String): File =
         GoEvents.fetch { go.fetchMedia(message.chatId, message.id, message.mime.orEmpty(), source) }
 
+    override fun people(chatId: String) = GoEvents.people(go.people(chatId))
+    override fun picture(id: String): File? = go.picture(id).ifEmpty { null }?.let(::File)
+
     override fun markRead(chatId: String, message: Message) {
         if (message.fromMe) return
         go.markRead(chatId, message.id)

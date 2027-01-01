@@ -607,3 +607,27 @@ func TestLock(t *testing.T) {
 	}
 	again()
 }
+
+func TestPeopleAndPictures(t *testing.T) {
+	e := newEnv(t, true)
+	must(t, e.hub.SetStandby("whatsapp", true))
+	n := e.net()
+	const group = "120363000000000001@g.us"
+	n.event("chat", map[string]any{"id": group, "name": "Synthetic Group", "group": true})
+	n.event("chat", map[string]any{"id": testChat, "name": "Test Person"})
+	n.people = []Person{{ID: testSelf + "@s.whatsapp.net", Admin: true, Me: true}, {ID: testChat, Name: "Test Person", Phone: testOther}}
+	n.media = "face.jpg"
+
+	// A list of chats asks for pictures without waking a network that sleeps.
+	before := n.connectCount()
+	if path, err := e.hub.Picture("whatsapp", group); err != nil || path != "face.jpg" || n.connectCount() != before {
+		t.Fatalf("picture = %q, %v, %d connects", path, err, n.connectCount()-before)
+	}
+	people, err := e.hub.People("whatsapp", group)
+	if err != nil || !slices.Equal(people, n.people) || !n.Connected() {
+		t.Fatalf("people = %+v, %v", people, err)
+	}
+	if _, err := e.hub.People("whatsapp", testChat); code(err) != CodeBadRequest {
+		t.Fatalf("people of a chat with one: %v", err)
+	}
+}

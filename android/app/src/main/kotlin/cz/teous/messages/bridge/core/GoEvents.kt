@@ -4,9 +4,11 @@ import android.util.Base64
 import cz.teous.messages.bridge.contract.Chat
 import cz.teous.messages.bridge.contract.LinkPreview
 import cz.teous.messages.bridge.contract.Message
+import cz.teous.messages.bridge.contract.Person
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.Typing
 import java.io.File
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -74,6 +76,20 @@ internal object GoEvents {
         File(run())
     } catch (e: Exception) {
         throw if (e.message == "gone") MediaGone() else e
+    }
+
+    /** A group's people, as the networks' People writes them. */
+    fun people(list: String): List<Person> = JSONArray(list).let { all ->
+        List(all.length()) { i ->
+            val json = all.getJSONObject(i)
+            Person().apply {
+                id = json.getString("id")
+                name = json.text("name")
+                phone = json.text("phone")
+                admin = json.optBoolean("admin")
+                me = json.optBoolean("me")
+            }
+        }
     }
 
     /** Hands [sink] an event about a message that is there already, or about who reads and writes. Other kinds are the connector's. */
