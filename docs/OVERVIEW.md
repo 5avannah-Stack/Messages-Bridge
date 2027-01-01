@@ -105,7 +105,10 @@ every Go network).
   "Messages".
 - **Receiving:** text, images, video, audio, voice notes, files and stickers, with replies' targets. Live media
   downloads to `media/` after its message. Reactions come live and with
-  history. Edits and deletes are skipped for now. A person's chat takes their contact or push name.
+  history, and so do edits and deletes. WhatsApp leaves it to the receiver whether an edit or a delete is from someone who
+  may make it, so the hub checks that (`Change.fits`, and `change.fits` in the helper). Who is typing isn't shown:
+  WhatsApp says it only to a device that shows itself online, which would also show the person online to everyone.
+  A person's chat takes their contact or push name.
 - **History:** WhatsApp sends a linked device its history once, right after pairing: chats with their unread counts and
   recent messages. For more, the bridge asks the person's phone, the way WhatsApp Web does (`backfill.go`, whatsmeow's
   history sync request): on each connection, once history syncs have been quiet for 10 seconds, up to 5 of the 10 most
@@ -143,7 +146,9 @@ which `networks/libsignal.sh` builds for each ABI at the version mautrix-signal 
 - **Receiving:** text, long texts (over 2 KiB, which Signal sends as an attachment), images, video, audio, voice notes,
   files and stickers, with replies' targets. A message with several attachments arrives as one message per attachment,
   the text on the first. Contacts, polls and payments show as a line saying what they are. Reactions come live and with the
-  history archive. Edits, deletes, calls and view-once opens are skipped for now. A person's chat takes their name from the person's contacts or their
+  history archive, edits, deletes and who is typing live. Signal gives an edited message a new time and names it by
+  that from then on, so `versions.go` keeps which message each edit is of, and a message keeps one id here. Calls and
+  view-once opens are skipped for now. A person's chat takes their name from the person's contacts or their
   Signal profile; a group its title.
 - **Sending:** text, replies, reactions, and images, video, audio, voice notes and files up to 100 MB. Signal plays voice notes only
   as AAC, so a voice note in another format arrives as audio. Signal doesn't echo what this device sends, so the
@@ -181,7 +186,7 @@ encrypted: Meta removed the opt-in encryption on 8 May 2026, so the chats show a
   message per photo and video, as on Signal; a reaction or reply to any of them goes to the whole album, which is one message
   for Instagram. View-once photos and videos stay in Instagram; shared posts, reels
   and links show as a line with their title and link. Reactions come live and with
-  history. Edits, unsends and group changes are skipped.
+  history; edits, unsends and who is typing come live. Group changes are skipped.
 - **Sending:** text, replies, reactions, photos, videos and voice notes up to 100 MB; audio goes as a voice note, files can't go
   (Instagram doesn't take them), and a caption follows the media as its own text. Instagram echoes what this device
   sends; the hub keeps the connector's own copy.

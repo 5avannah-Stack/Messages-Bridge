@@ -32,7 +32,7 @@ class InstagramConnector(private val dir: File, private val sink: ConnectorSink)
             LoginFlow().apply { id = FLOW_COOKIES; name = "Instagram login"; description = "Log in on Instagram's own page" },
         )
         capabilities = NetworkInfo.CAP_MEDIA or NetworkInfo.CAP_READ_RECEIPTS or NetworkInfo.CAP_GROUPS or
-            NetworkInfo.CAP_REACTIONS or NetworkInfo.CAP_REPLIES
+            NetworkInfo.CAP_REACTIONS or NetworkInfo.CAP_REPLIES or NetworkInfo.CAP_EDIT or NetworkInfo.CAP_DELETE
         maxMediaBytes = 100L * 1024 * 1024
     }
 
@@ -108,6 +108,9 @@ class InstagramConnector(private val dir: File, private val sink: ConnectorSink)
     override fun react(chatId: String, message: Message, emoji: String, remove: Boolean) =
         go.react(chatId, message.id, emoji, remove)
 
+    override fun edit(chatId: String, message: Message, text: String) = go.edit(chatId, message.id, text)
+    override fun delete(chatId: String, message: Message) = go.delete(chatId, message.id)
+
     override fun fetchMedia(message: Message, source: String): File =
         GoEvents.fetch { go.fetchMedia(message.chatId, message.id, message.mime.orEmpty(), source) }
 
@@ -124,6 +127,7 @@ class InstagramConnector(private val dir: File, private val sink: ConnectorSink)
             "reaction" -> sink.reaction(json.getString("chat"), json.getString("id"), GoEvents.reaction(json))
             "media" -> sink.media(json.getString("chat"), json.getString("id"), (json.opt("path") as? String)?.let(::File))
             "read" -> sink.readElsewhere(json.getString("chat"), json.getString("id"))
+            else -> GoEvents.told(kind, json, sink)
         }
     }
 

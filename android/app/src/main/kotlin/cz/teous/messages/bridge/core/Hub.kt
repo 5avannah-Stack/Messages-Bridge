@@ -15,6 +15,7 @@ import cz.teous.messages.bridge.contract.NetworkInfo
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.contract.SendResult
+import cz.teous.messages.bridge.contract.Typing
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.asExecutor
@@ -396,17 +397,46 @@ class Hub(
         val given = emoji.orEmpty()
         // Taking one back names it, as Signal and Instagram want.
         val named = given.ifEmpty { message.reactions?.firstOrNull { it.fromMe }?.emoji ?: return }
+        ask(slot, "reaction") { slot.connector.react(chatId, message, named, remove = given.isEmpty()) }
+        reacted(slot, chatId, messageId, Reaction().apply { fromMe = true; this.emoji = given; timeMs = now() })
+    }
+
+    /** Waits for the network, which says what changed through its own event before this returns. */
+    fun edit(network: String, chatId: String, messageId: String, text: String) {
+        require(text.isNotEmpty()) { "no text" }
+        val (slot, message) = own(network, chatId, messageId, NetworkInfo.CAP_EDIT)
+        // An edited caption would have to carry its photo again.
+        if (message.kind != Message.KIND_TEXT) throw UnsupportedOperationException("only a text can be edited")
+        ask(slot, "edit") { slot.connector.edit(chatId, message, text) }
+    }
+
+    /** As [edit]. */
+    fun delete(network: String, chatId: String, messageId: String) {
+        val (slot, message) = own(network, chatId, messageId, NetworkInfo.CAP_DELETE)
+        ask(slot, "delete") { slot.connector.delete(chatId, message) }
+    }
+
+    private fun own(network: String, chatId: String, messageId: String, capability: Int): Pair<Slot, Message> {
+        val slot = slot(network)
+        check(slot.connector.isLoggedIn) { "not logged in" }
+        if (slot.connector.info.capabilities and capability == 0) throw UnsupportedOperationException("$network can't do this")
+        val message = slot.store.message(chatId, messageId)
+        require(message != null && message.fromMe && !message.deleted) { "not a message of the person's" }
+        return slot to message
+    }
+
+    /** Runs [block] on the network's thread, after what was sent before it, and waits for it. */
+    private fun ask(slot: Slot, what: String, block: () -> Unit) {
         hold(slot, HOLD_CONNECT_MS)
-        val task = FutureTask { slot.connector.react(chatId, message, named, remove = given.isEmpty()) }
+        val task = FutureTask(block)
         work.execute(task)
         try {
             task.get()
         } catch (e: ExecutionException) {
             val cause = e.cause ?: e
-            Log.w(TAG, "$network: reaction failed (${cause.javaClass.simpleName})")
+            Log.w(TAG, "${slot.id}: $what failed (${cause.javaClass.simpleName})")
             throw IllegalStateException(cause.message ?: cause.javaClass.simpleName)
         }
-        reacted(slot, chatId, messageId, Reaction().apply { fromMe = true; this.emoji = given; timeMs = now() })
     }
 
     private fun reacted(slot: Slot, chatId: String, messageId: String, reaction: Reaction) {
@@ -465,7 +495,7 @@ class Hub(
         when (row.type) {
             Event.TYPE_ACCOUNT -> event.account = slot.state
             Event.TYPE_CHAT -> event.chat = row.chatId?.let(slot.store::chat) ?: return null
-            Event.TYPE_MESSAGE, Event.TYPE_MEDIA, Event.TYPE_REACTION -> event.message = slot.store.message(row.chatId ?: return null, row.messageId ?: return null) ?: return null
+            Event.TYPE_MESSAGE, Event.TYPE_MEDIA, Event.TYPE_REACTION, Event.TYPE_CHANGED -> event.message = slot.store.message(row.chatId ?: return null, row.messageId ?: return null) ?: return null
             Event.TYPE_SEND -> event.send = slot.store.send(row.messageId ?: return null) ?: return null
             Event.TYPE_READ -> {
                 event.chatId = row.chatId
@@ -494,6 +524,17 @@ class Hub(
             this.network = network
             timeMs = now()
             login = step
+        })
+    }
+
+    /** As a login step, this means nothing later. */
+    private fun emitTyping(network: String, typing: Typing) {
+        if (listener == null) return
+        queue(Event().apply {
+            type = Event.TYPE_TYPING
+            this.network = network
+            timeMs = now()
+            this.typing = typing
         })
     }
 
@@ -604,6 +645,18 @@ class Hub(
             if (reaction.timeMs == 0L) reaction.timeMs = now()
             reacted(slot, chatId, messageId, reaction)
         }
+
+        override fun change(chatId: String, messageId: String, change: Change) {
+            val changed = slot.store.change(chatId, messageId, if (change.atMs == 0L) change.copy(atMs = now()) else change)
+            changed.forEach { emit(Event.TYPE_CHANGED, slot.id, now(), chatId, it) }
+            if (changed.isNotEmpty()) emit(Event.TYPE_CHAT, slot.id, now(), chatId)
+        }
+
+        override fun seen(chatId: String?, who: String, name: String?, ids: List<String>, upToMs: Long) {
+            slot.store.seen(chatId, who, name, ids, upToMs).forEach { emit(Event.TYPE_CHAT, slot.id, now(), it) }
+        }
+
+        override fun typing(typing: Typing) = emitTyping(slot.id, typing)
 
         override fun media(chatId: String, messageId: String, file: File?) {
             // A live file that didn't come can still be fetched when it's opened.

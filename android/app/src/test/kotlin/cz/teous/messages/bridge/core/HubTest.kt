@@ -14,6 +14,7 @@ import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.contract.SendResult
+import cz.teous.messages.bridge.contract.Typing
 import cz.teous.messages.bridge.wake.CatchUp
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -386,6 +387,79 @@ class HubTest {
         fake.failSend = true
         assertThrows(IllegalStateException::class.java) { hub.react(FakeConnector.ID, CHAT, "a", "👍") }
         assertTrue(shown(hub, "a").isEmpty())
+    }
+
+    @Test
+    fun editsAndDeletesReachTheirMessageAndTellMessages() {
+        val hub = hub()
+        fun now(id: String) = hub.message(FakeConnector.ID, CHAT, id)!!
+        fun listed() = hub.chats(FakeConnector.ID, 0, 10).single()
+        fake.sink.message(message("a", 1_000))
+        fake.sink.change(CHAT, "a", Change("better", 1_100, CHAT))
+        fake.sink.change(CHAT, "a", Change("an older one", 1_050, CHAT))
+        assertEquals("better" to 1_100L, now("a").run { text to editedMs })
+        assertEquals("better", listed().preview)
+        assertEquals("a", hub.events(0, 100).single { it.type == Event.TYPE_CHANGED }.message?.id)
+
+        // The other side can't touch what the person wrote.
+        fake.sink.message(message("mine", 2_000, fromMe = true))
+        fake.sink.change(CHAT, "mine", Change(null, 2_100, CHAT))
+        fake.sink.change(CHAT, "mine", Change("forged", 2_100, CHAT))
+        assertEquals("synthetic mine", now("mine").text)
+
+        // An album goes whole, with its files.
+        val file = File(root, "album.jpg").apply { writeText("synthetic") }
+        for (id in listOf("p", "p|1")) fake.sink.message(message(id, 3_000).apply { kind = Message.KIND_IMAGE; text = null; mediaState = Message.MEDIA_PENDING })
+        fake.sink.media(CHAT, "p|1", file)
+        assertEquals(Message.KIND_IMAGE, listed().lastKind)
+        fake.sink.reaction(CHAT, "p", reaction("👍", 3_100))
+        fake.sink.change(CHAT, "p", Change(null, 3_200, CHAT))
+        assertEquals(listOf(true, true), listOf("p", "p|1").map { now(it).deleted })
+        assertNull(now("p").reactions)
+        assertFalse(file.exists())
+        assertTrue(listed().lastDeleted)
+        assertNull(listed().preview)
+
+        // Both can come before their message.
+        fake.sink.change(CHAT, "late", Change("later", 4_100, CHAT))
+        fake.sink.change(CHAT, "gone", Change(null, 4_100, CHAT))
+        fake.sink.message(message("late", 4_000))
+        fake.sink.message(message("gone", 4_001))
+        assertEquals("later", now("late").text)
+        assertTrue(now("gone").run { deleted && text == null })
+
+        hub.edit(FakeConnector.ID, CHAT, "mine", "mine, better")
+        assertEquals("mine, better", now("mine").text)
+        assertThrows(IllegalArgumentException::class.java) { hub.edit(FakeConnector.ID, CHAT, "a", "x") }
+        fake.failSend = true
+        assertThrows(IllegalStateException::class.java) { hub.delete(FakeConnector.ID, CHAT, "mine") }
+        assertFalse(now("mine").deleted)
+        fake.failSend = false
+        hub.delete(FakeConnector.ID, CHAT, "mine")
+        assertTrue(now("mine").deleted)
+    }
+
+    @Test
+    fun aChatSaysHowFarItsMessagesWereReadAndWhoWrites() {
+        val hub = hub()
+        val pushed = CopyOnWriteArrayList<Event>()
+        for (i in 1..3) fake.sink.message(message("m$i", i * 1_000L, fromMe = true))
+        // Signal's receipts don't say which chat they're about.
+        fake.sink.seen(null, CHAT, "Synthetic Friend", listOf("m1", "m2", "elsewhere"), 0)
+        fake.sink.seen(CHAT, CHAT, null, listOf("m1"), 0)
+        hub.chats(FakeConnector.ID, 0, 10).single().run {
+            assertEquals(2_000, seenMs)
+            assertEquals(listOf("Synthetic Friend"), seenBy?.toList())
+        }
+        fake.sink.seen(CHAT, "10000000003@s.whatsapp.net", "Second Friend", emptyList(), 3_500)
+        assertEquals(listOf("Second Friend"), hub.chats(FakeConnector.ID, 0, 10).single().seenBy?.toList())
+
+        hub.setListener(object : IBridgeListener.Stub() {
+            override fun onEvents(events: Array<out Event>) { pushed += events }
+        })
+        fake.sink.typing(Typing().apply { chatId = CHAT; senderId = CHAT; typing = true })
+        waitFor("typing") { pushed.any { it.type == Event.TYPE_TYPING && it.seq == 0L && it.typing?.typing == true } }
+        assertEquals("nothing of it is kept", 0, hub.events(0, 100).count { it.type == Event.TYPE_TYPING })
     }
 
     @Test

@@ -86,6 +86,7 @@ class NetworkStoreTest {
         store.putChat(Chat().apply { id = "c"; unread = -1; serverId = "synthetic" })
         store.putChat(Chat().apply { id = "c"; unread = -1 })
         assertEquals("synthetic", store.chat("c")!!.serverId)
+        assertEquals(listOf("p"), store.change("c", "p", Change(null, 2, null)))
     }
 
     @Test

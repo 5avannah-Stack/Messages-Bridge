@@ -61,6 +61,8 @@ Calls block and may wait on the network, so Messages makes them off the main thr
 | `setStandby(network, standby)` | Version 3. Puts a network on standby for Messages' server bridge, or takes it off (Staying connected). |
 | `react(network, chatId, messageId, emoji)` | Version 4. Gives a message the person's reaction, replacing the one before; `null` takes it back. Returns once the network has it, and throws `IllegalStateException` when it doesn't. |
 | `message(network, chatId, messageId)` | Version 4. One message, such as the one a reply answers, or `null`. |
+| `edit(network, chatId, messageId, text)` | Version 8, with `CAP_EDIT`. Changes the text of one of the person's text messages; a caption can't be changed. Returns once the network has it, and throws `IllegalStateException` when it doesn't take it. The time a network allows is the network's: WhatsApp 15 minutes, Signal a day, Instagram 15 minutes. |
+| `deleteForEveryone(network, chatId, messageId)` | Version 8, with `CAP_DELETE`. Deletes one of the person's messages for everyone. Photos of one album are one message on Signal and Instagram, so they go together. WhatsApp allows it for about 2 days, Signal for a day, Instagram any time. |
 | `setServerNetworks(networks)` | Version 6. The networks the person has on their own server, and whether it delivers each now (The person's own server). |
 
 ### Login
@@ -104,12 +106,14 @@ whose data is gone (after a logout) is skipped. `seq` can therefore jump.
 | Type | Set field | Meaning |
 |---|---|---|
 | `TYPE_ACCOUNT` | `account` | An account's state changed. |
-| `TYPE_CHAT` | `chat` | A chat is new or changed (name, unread, last activity). |
+| `TYPE_CHAT` | `chat` | A chat is new or changed (name, unread, last activity, and from version 8 how far the others have read: `seenMs`, `seenBy`). |
 | `TYPE_MESSAGE` | `message` | A message arrived, live, from another device of the person's, or from history sync (`history`). |
 | `TYPE_MEDIA` | `message` | A message's `mediaState` changed. |
 | `TYPE_SEND` | `send` | A `send` ended. |
 | `TYPE_READ` | `chatId`, `messageId` | The chat was read up to there on another device. |
 | `TYPE_REACTION` | `message` | Version 4. The message's `reactions` changed: given, replaced or taken back, by anyone. |
+| `TYPE_CHANGED` | `message` | Version 8. The message's text was edited (`editedMs`), or it was deleted for everyone (`deleted`), by anyone. A deleted one keeps only its sender and time. |
+| `TYPE_TYPING` | `typing` | Version 8. Someone is writing, or stopped. Pushed to the listener only, with `seq` 0, and never stored. Nothing says when they just leave, so Messages ends it after a while by itself. WhatsApp never brings it: it tells only devices that show themselves online. |
 | `TYPE_LOGIN` | `login` | A login's next step. Pushed to the listener only, with `seq` 0, and never stored, since a stale login step means nothing. |
 
 Delivery:
@@ -180,5 +184,7 @@ Android first whether the installed Messages answers the intent, and opens Messa
   `BridgeContract.NOTIFICATION_LISTENER`, `notificationAccessIntent()` and `bridgeSettingsIntent()`. Version 6 added
   `setServerNetworks` with `ServerNetwork`, and `connectIntent()` with `ACTION_CONNECT` and `EXTRA_NETWORK`. Version 7
   added `Message.MEDIA_AWAY`, which an older Messages shows as a photo that isn't there, as it did before, and
-  `Chat.serverId`.
+  `Chat.serverId`. Version 8 added `edit`, `deleteForEveryone`, `CAP_EDIT`, `CAP_DELETE`, `TYPE_CHANGED` with
+  `Message.editedMs` and `Message.deleted`, `TYPE_TYPING` with `Typing`, `Chat.seenMs` and `Chat.seenBy`, and what the
+  newest message is, for the list: `Chat.lastKind`, `lastFromMe`, `lastDeleted`.
 - A change lands in this repo and in Messages' copy (`android/app/src/main/aidl` and the Kotlin file) on the same day.

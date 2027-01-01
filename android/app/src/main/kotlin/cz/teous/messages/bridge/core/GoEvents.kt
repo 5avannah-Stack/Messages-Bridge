@@ -3,6 +3,7 @@ package cz.teous.messages.bridge.core
 import cz.teous.messages.bridge.contract.Chat
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.Reaction
+import cz.teous.messages.bridge.contract.Typing
 import java.io.File
 import org.json.JSONObject
 
@@ -47,6 +48,7 @@ internal object GoEvents {
         }
         history = json.optBoolean("history")
         replyToId = json.text("replyTo")
+        editedMs = json.optLong("edited")
         reactions = json.optJSONArray("reactions")?.let { a -> Array(a.length()) { reaction(a.getJSONObject(it)) } }
     }
 
@@ -58,6 +60,21 @@ internal object GoEvents {
         File(run())
     } catch (e: Exception) {
         throw if (e.message == "gone") MediaGone() else e
+    }
+
+    /** Hands [sink] an event about a message that is there already, or about who reads and writes. Other kinds are the connector's. */
+    fun told(kind: String, json: JSONObject, sink: ConnectorSink) {
+        when (kind) {
+            "edited" -> sink.change(json.getString("chat"), json.getString("id"), Change(json.getString("text"), json.optLong("timestamp"), json.text("by")))
+            "deleted" -> sink.change(json.getString("chat"), json.getString("id"), Change(null, 0, json.text("by")))
+            "seen" -> sink.seen(json.text("chat"), json.getString("sender"), json.text("pushName"), json.optJSONArray("ids")?.let { a -> List(a.length(), a::getString) }.orEmpty(), json.optLong("upToMs"))
+            "typing" -> sink.typing(Typing().apply {
+                chatId = json.getString("chat")
+                senderId = json.getString("sender")
+                senderName = json.text("pushName")
+                typing = json.optBoolean("on")
+            })
+        }
     }
 
     /** One person's reaction; an empty emoji means they took it back. */

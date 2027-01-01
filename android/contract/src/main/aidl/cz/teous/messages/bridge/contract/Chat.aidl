@@ -25,4 +25,14 @@ parcelable Chat {
      * same. So a client with both can tell one chat from two.
      */
     @nullable String serverId;
+    /** Version 8. How far someone else has read the person's messages, as a message's time; 0 while nobody has. */
+    long seenMs;
+    /** Version 8. Who has read the newest of those, by name where the bridge knows one; null for nobody. */
+    @nullable String[] seenBy;
+    /** Version 8. What the newest message is, a Message.KIND_*, for one without words in preview; 0 before any. */
+    int lastKind;
+    /** Version 8. The newest message is the person's own. */
+    boolean lastFromMe;
+    /** Version 8. The newest message was deleted for everyone. */
+    boolean lastDeleted;
 }

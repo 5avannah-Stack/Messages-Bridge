@@ -104,6 +104,10 @@ open class BridgeService : Service() {
 
         override fun message(network: String, chatId: String, messageId: String): Message? = call { hub.message(network, chatId, messageId) }
 
+        override fun edit(network: String, chatId: String, messageId: String, text: String) = call { hub.edit(network, chatId, messageId, text) }
+
+        override fun deleteForEveryone(network: String, chatId: String, messageId: String) = call { hub.delete(network, chatId, messageId) }
+
         override fun setServerNetworks(networks: Array<out ServerNetwork>) = call { hub.setServer(networks.associate { it.network to it.working }) }
     }
 }

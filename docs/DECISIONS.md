@@ -67,3 +67,11 @@
 - **Our changes to the server bridges are published by the merge, not by hand** (`server-bridges/release.sh`). A server
   builds its image from the public tag, so a change that isn't public can't run there. The whole changed source has a
   tag of its own, because patches alone aren't the source in the form one works on.
+- **An edit or a delete is checked before it counts** (contract version 8). Signal's names its message by its sender, and
+  Instagram's server decides, but WhatsApp hands every client whatever somebody sent. So an edit needs the message's own
+  sender, and a delete them or, in a group, an admin, which WhatsApp checks. Without that anyone in a chat could rewrite
+  what the person wrote. One that comes before its message, as history brings them, waits for it.
+- **Who has read is kept per chat, not per message**: how far each person got. It is all three networks can say, and a
+  group of a hundred doesn't store a hundred rows for each message.
+- **The bridge never shows the person online.** WhatsApp would then also say who is typing, but everyone would see the
+  person online whenever the phone connects, and WhatsApp on their phone would stop notifying.
