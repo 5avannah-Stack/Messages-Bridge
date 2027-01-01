@@ -1,7 +1,7 @@
-// Command messages-standby is the bridge's desktop form (docs/DESKTOP.md): WhatsApp and Signal as linked devices on
-// this computer, which ConTacts desktop starts beside itself and speaks to over standard input and output.
+// Command messages-standby is the bridge as a program of its own (docs/DESKTOP.md): the networks as linked devices on
+// this computer or phone, which another app starts beside itself and speaks to over standard input and output.
 //
-//	messages-standby --data <folder>
+//	messages-standby --data <folder> [--phone]
 //
 // Exit codes: 0 when standard input closes, 2 for bad arguments, 3 when another helper holds the folder, 1 otherwise.
 package main
@@ -25,6 +25,7 @@ func run() int {
 	log.SetOutput(os.Stderr)
 	log.SetPrefix("messages-standby: ")
 	data := flag.String("data", "", "the helper's folder: its store and each network's keys")
+	phone := flag.Bool("phone", false, "run as on a phone: connect only when asked to, and keep events until they're confirmed")
 	version := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *version {
@@ -57,7 +58,11 @@ func run() int {
 	}
 	defer store.Close()
 	srv := standby.NewServer(os.Stdout)
-	hub, err := standby.NewHub(*data, store, networks, srv.Emit, time.Now)
+	open := standby.NewHub
+	if *phone {
+		open = standby.NewPhoneHub
+	}
+	hub, err := open(*data, store, networks, srv.Push, time.Now)
 	if err != nil {
 		log.Printf("networks: %v", err)
 		return 1

@@ -71,7 +71,7 @@ func TestLogin(t *testing.T) {
 	if a := e.hub.Accounts()[0]; a.Linked || a.State != StateLoggedOut {
 		t.Fatalf("account before login = %+v", a)
 	}
-	step, err := e.hub.StartLogin("whatsapp")
+	step, err := e.hub.StartLogin("whatsapp", Login{})
 	if err != nil || step != (LoginStep{Network: "whatsapp", Type: LoginQR, QR: "qr-1"}) {
 		t.Fatalf("startLogin = %+v, %v", step, err)
 	}
@@ -91,14 +91,14 @@ func TestLogin(t *testing.T) {
 	if !a.Linked || a.AccountID != testSelf+"@s.whatsapp.net" || a.Phone != testSelf || !a.Connected {
 		t.Fatalf("account after login = %+v", a)
 	}
-	if _, err := e.hub.StartLogin("whatsapp"); code(err) != CodeBadRequest {
+	if _, err := e.hub.StartLogin("whatsapp", Login{}); code(err) != CodeBadRequest {
 		t.Fatalf("second login: %v", err)
 	}
 }
 
 func TestLoginFails(t *testing.T) {
 	e := newEnv(t, false)
-	if _, err := e.hub.StartLogin("whatsapp"); err != nil {
+	if _, err := e.hub.StartLogin("whatsapp", Login{}); err != nil {
 		t.Fatal(err)
 	}
 	e.net().event("qr_done", map[string]any{"result": "timeout"})
@@ -107,7 +107,7 @@ func TestLoginFails(t *testing.T) {
 		t.Fatalf("login events = %+v", logins)
 	}
 	// A cancelled login reports nothing more.
-	e.hub.StartLogin("whatsapp")
+	e.hub.StartLogin("whatsapp", Login{})
 	e.hub.CancelLogin("whatsapp")
 	e.net().event("qr", map[string]any{"code": "late"})
 	if len(e.rec.all("login")) != 1 {

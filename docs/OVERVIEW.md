@@ -209,12 +209,17 @@ them (`networks/standby`):
   standby flag and last connection, filled from the networks' events the way `Hub` and `NetworkStore` fill
   `bridge.db`. Each network keeps its keys in its own subfolder (`whatsapp/`, `signal/`), and a logout wipes the
   subfolder and the network's rows.
-- **Logging in:** QR only, scanned with WhatsApp or Signal on the phone.
+- **Logging in:** by QR code, scanned with WhatsApp or Signal on the phone. WhatsApp can also give a code to type in there,
+  and Instagram takes the session of its own login page; an app that carries the program on a phone needs both.
+- **On a phone** (`--phone`, `standby/phone.go`): nothing connects by itself, and events wait in `standby.db` until the
+  app confirms them. That build has Instagram (`cmd/messages-standby/instagram.go`). No app uses it yet; the Bridge's own
+  Android app still runs the networks itself.
 - **Staying connected:** a network off standby stays connected while the helper runs; on standby it connects only for
   `connect`, a send or a read receipt, and once 24 hours after it last connected, and lets go 2 minutes after the last
   request.
 - **Build:** natively on each computer, since libsignal links through cgo. On Windows that is libsignal for
-  `x86_64-pc-windows-gnullvm` and a static link with llvm-mingw (`DESKTOP.md`, Building).
+  `x86_64-pc-windows-gnullvm` and a static link with llvm-mingw (`DESKTOP.md`, Building). For Android it is
+  `networks/program.sh`.
 
 ## Server bridges
 

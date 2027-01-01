@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,12 +33,19 @@ const (
 )
 
 // Hub runs each network: it keeps what they report in the store, pushes events, and decides when each stays
-// connected. It is the Android app's Hub without Messages' listener, wakes and stored event log.
+// connected. On a phone it also waits to be listened to and keeps its events until they're confirmed (phone.go).
 type Hub struct {
 	dir   string
 	store *Store
-	emit  func(event string, data any)
+	push  func(event string, seq int64, data any)
 	now   func() time.Time
+	hold  time.Duration // how long a request keeps a network connected
+
+	phone   bool
+	log     sync.Mutex   // keeps pushes in the order of their seq
+	lastAct atomic.Int64 // when a network last reported something, in ms
+
+	listening bool // under mu: the client wants the networks connected. Always so on a computer
 	// sendWait is a field so tests can shorten it.
 	sendWait time.Duration
 
@@ -65,24 +73,34 @@ type slot struct {
 	lastUpMs       int64
 	failedAt       time.Time // the last connect that failed; zero once connected
 	keepaliveAt    time.Time // the last keepalive attempt
+	catchingUp     bool      // CatchUp wants it
 	connJobs       []func()  // connects and disconnects, run in order (queueLocked)
 	connRunning    bool
 }
 
 // netInfo is what the Network says about its account, read outside the hub's lock.
 type netInfo struct {
-	linked    bool
-	id, phone string
+	linked          bool
+	id, phone, name string
 }
 
 func readInfo(n Network) netInfo {
 	id, phone := n.Account()
-	return netInfo{linked: n.LoggedIn(), id: id, phone: phone}
+	info := netInfo{linked: n.LoggedIn(), id: id, phone: phone}
+	if named, ok := n.(Named); ok && info.linked {
+		info.name = named.Name()
+	}
+	return info
 }
 
 // NewHub opens each network in its subfolder of dir. Nothing connects until Run.
-func NewHub(dir string, store *Store, factories []Factory, emit func(event string, data any), now func() time.Time) (*Hub, error) {
-	h := &Hub{dir: dir, store: store, emit: emit, now: now, sendWait: sendWait, slots: map[string]*slot{}}
+func NewHub(dir string, store *Store, factories []Factory, push func(event string, seq int64, data any), now func() time.Time) (*Hub, error) {
+	return newHub(&Hub{dir: dir, store: store, push: push, now: now, hold: HoldRequest, listening: true}, factories)
+}
+
+func newHub(h *Hub, factories []Factory) (*Hub, error) {
+	h.sendWait, h.slots = sendWait, map[string]*slot{}
+	store := h.store
 	for _, f := range factories {
 		s := &slot{id: f.ID, factory: f, work: make(chan func(), 256)}
 		if err := h.open(s); err != nil {
@@ -162,7 +180,7 @@ func (h *Hub) tick() {
 		if s.standby && s.info.linked && !s.login && now.UnixMilli()-s.lastUpMs >= Keepalive.Milliseconds() &&
 			now.Sub(s.keepaliveAt) >= keepaliveRetry {
 			s.keepaliveAt = now
-			s.holdUntil = later(s.holdUntil, now.Add(HoldRequest))
+			s.holdUntil = later(s.holdUntil, now.Add(h.hold))
 		}
 		h.reconcileLocked(s)
 	}
@@ -211,6 +229,7 @@ func (h *Hub) accountLocked(s *slot) Account {
 		Linked:    s.info.linked,
 		AccountID: s.info.id,
 		Phone:     s.info.phone,
+		Name:      s.info.name,
 		State:     s.state,
 		Error:     s.err,
 		Standby:   s.standby,
@@ -232,7 +251,9 @@ func (h *Hub) setStateLocked(s *slot, state, errText string) {
 
 // Login
 
-func (h *Hub) StartLogin(network string) (LoginStep, error) {
+// StartLogin links a network the way how says. Its next steps, and how it ended, come as "login" events; one with
+// cookies has ended when this returns.
+func (h *Hub) StartLogin(network string, how Login) (LoginStep, error) {
 	s, err := h.slot(network)
 	if err != nil {
 		return LoginStep{}, err
@@ -243,16 +264,56 @@ func (h *Hub) StartLogin(network string) (LoginStep, error) {
 		return LoginStep{}, errorf(CodeBadRequest, "already logged in")
 	}
 	s.login = true
-	n := s.net
+	n, gen := s.net, s.gen
 	h.mu.Unlock()
-	code, err := n.LoginQR()
+	step, err := link(n, how)
 	if err != nil {
 		h.mu.Lock()
 		s.login = false
 		h.mu.Unlock()
+		var e *Error
+		if errors.As(err, &e) {
+			return LoginStep{}, e
+		}
 		return LoginStep{}, errorf(CodeInternal, "%v", err)
 	}
-	return LoginStep{Network: network, Type: LoginQR, QR: code}, nil
+	step.Network = network
+	switch step.Type {
+	case LoginComplete:
+		h.loginEnded(s, gen, step)
+	case LoginCookies:
+		// Nothing is under way until the cookies come.
+		h.mu.Lock()
+		s.login = false
+		h.mu.Unlock()
+	}
+	return step, nil
+}
+
+func link(n Network, how Login) (LoginStep, error) {
+	switch {
+	case how.Cookies != "":
+		c, ok := n.(CookieLinker)
+		if !ok {
+			return LoginStep{}, errorf(CodeUnsupported, "no login with cookies")
+		}
+		return LoginStep{Type: LoginComplete}, c.LoginCookies(how.Cookies)
+	case how == (Login{}):
+		// One that links with its own page's session says which that is.
+		if c, ok := n.(CookieLinker); ok {
+			page := c.LoginPage()
+			return LoginStep{Type: LoginCookies, Page: &page}, nil
+		}
+	case how.Phone != "":
+		c, ok := n.(CodeLinker)
+		if !ok {
+			return LoginStep{}, errorf(CodeUnsupported, "no login by a code")
+		}
+		code, err := c.LoginCode(how.Phone)
+		return LoginStep{Type: LoginCode, Code: code}, err
+	}
+	code, err := n.LoginQR()
+	return LoginStep{Type: LoginQR, QR: code}, err
 }
 
 func (h *Hub) CancelLogin(network string) error {
@@ -336,7 +397,7 @@ func (h *Hub) Connect(network string) error {
 	if !s.info.linked {
 		return errorf(CodeNotLoggedIn, "not logged in")
 	}
-	h.holdLocked(s, HoldRequest)
+	h.holdLocked(s, h.hold)
 	return nil
 }
 
@@ -358,7 +419,7 @@ func (h *Hub) reconcileLocked(s *slot) {
 		return
 	}
 	now := h.now()
-	wanted := !s.standby || now.Before(s.holdUntil)
+	wanted := (h.listening && !s.standby) || s.catchingUp || now.Before(s.holdUntil)
 	up := s.state == StateConnected || s.state == StateConnecting || s.state == StateTransientDisconnect
 	switch {
 	case wanted && !up && s.state != StateBadCredentials:
@@ -461,6 +522,18 @@ func pageLimit(limit int) int {
 	return limit
 }
 
+// Message is one stored message, or nil for one that isn't here.
+func (h *Hub) Message(network, chat, id string) (*Message, error) {
+	if _, err := h.slot(network); err != nil {
+		return nil, err
+	}
+	m, ok, err := h.store.Message(network, chat, id)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return &m, nil
+}
+
 func (h *Hub) Chats(network string, offset, limit int) ([]Chat, error) {
 	if _, err := h.slot(network); err != nil {
 		return nil, err
@@ -534,7 +607,7 @@ func (h *Hub) Send(network, chat string, d Draft) error {
 		return err
 	}
 	h.mu.Lock()
-	h.holdLocked(s, HoldRequest)
+	h.holdLocked(s, h.hold)
 	n, gen, self := s.net, s.gen, s.info.id
 	h.mu.Unlock()
 	s.work <- func() {
@@ -687,7 +760,7 @@ func (h *Hub) changeOwn(network, chat, messageID string, change func(Network, Me
 // ask runs do on the connected network, after the sends before it, and waits for it.
 func (h *Hub) ask(s *slot, do func(Network) error) error {
 	h.mu.Lock()
-	h.holdLocked(s, HoldRequest)
+	h.holdLocked(s, h.hold)
 	n, gen := s.net, s.gen
 	h.mu.Unlock()
 	done := make(chan error, 1)
@@ -729,7 +802,7 @@ func (h *Hub) Media(network, chat, messageID string) (MediaFile, error) {
 		return MediaFile{}, err
 	}
 	h.mu.Lock()
-	h.holdLocked(s, HoldRequest)
+	h.holdLocked(s, h.hold)
 	n, gen := s.net, s.gen
 	h.mu.Unlock()
 	if !h.waitConnected(s, gen) {
@@ -801,7 +874,7 @@ func (h *Hub) MarkRead(network, chat, messageID string) error {
 		h.mu.Unlock()
 		return nil
 	}
-	h.holdLocked(s, HoldRequest)
+	h.holdLocked(s, h.hold)
 	n, gen := s.net, s.gen
 	h.mu.Unlock()
 	s.work <- func() {
@@ -845,7 +918,7 @@ func (h *Hub) putMessage(s *slot, m Message) {
 	}
 	if !isNew {
 		if given {
-			h.emitChanged(s, m.Chat, m.ID)
+			h.emitChanged(s, m.Chat, m.ID, ChangedReactions)
 		}
 		return
 	}
@@ -859,13 +932,14 @@ func (h *Hub) putMessage(s *slot, m Message) {
 	}
 }
 
-// emitChanged pushes a message again after something about it changed: its reactions or its media.
-func (h *Hub) emitChanged(s *slot, chat, id string) {
+// emitChanged pushes a message again after changed, one of the values beside Message, did.
+func (h *Hub) emitChanged(s *slot, chat, id, changed string) {
 	m, ok, err := h.store.Message(s.id, chat, id)
 	if err != nil {
 		log.Printf("%s: store failed (%T)", s.id, err)
 	}
 	if ok {
+		m.Changed = changed
 		h.emit("messageChanged", m)
 	}
 }
@@ -876,7 +950,7 @@ func (h *Hub) putReaction(s *slot, chat, id string, r Reaction) {
 		log.Printf("%s: store failed (%T)", s.id, err)
 	}
 	if changed {
-		h.emitChanged(s, chat, id)
+		h.emitChanged(s, chat, id, ChangedReactions)
 	}
 }
 
@@ -891,8 +965,12 @@ func (h *Hub) change(s *slot, c change) {
 			log.Printf("%s: a deleted message's file stayed (%T)", s.id, err)
 		}
 	}
+	what := ChangedText
+	if c.deleted {
+		what = ChangedDeleted
+	}
 	for _, id := range ids {
-		h.emitChanged(s, c.chat, id)
+		h.emitChanged(s, c.chat, id, what)
 	}
 	if len(ids) > 0 {
 		h.emitChat(s.id, c.chat)
@@ -904,7 +982,7 @@ func (h *Hub) setMedia(s *slot, chat, id, media, path string) {
 		log.Printf("%s: store failed (%T)", s.id, err)
 		return
 	}
-	h.emitChanged(s, chat, id)
+	h.emitChanged(s, chat, id, ChangedMedia)
 }
 
 // keyed is a lock for each key, for as long as someone holds or waits for it.
@@ -961,7 +1039,9 @@ type goEvent struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Phone       string `json:"phone"`
-	Group       bool   `json:"group"`
+	Handle      string `json:"handle"`
+	ServerID    string `json:"serverId"`
+	Group       *bool  `json:"group"` // missing when it only says that a chat moved
 	LastMs      int64  `json:"lastMs"`
 	Unread      *int   `json:"unread"`
 	Chat        string `json:"chat"`
@@ -998,6 +1078,7 @@ func (h *Hub) onEvent(s *slot, gen int, kind string, payload []byte) {
 	if stale {
 		return
 	}
+	h.lastAct.Store(h.now().UnixMilli())
 	var e goEvent
 	if err := json.Unmarshal(payload, &e); err != nil {
 		log.Printf("%s: unreadable %s event", s.id, kind)
@@ -1023,9 +1104,8 @@ func (h *Hub) onEvent(s *slot, gen int, kind string, payload []byte) {
 		if e.Unread != nil {
 			unread = *e.Unread
 		}
-		// Both networks are end-to-end encrypted.
-		c := Chat{Network: s.id, ID: e.ID, Name: e.Name, Group: e.Group, Phone: e.Phone, LastMs: e.LastMs, Unread: unread, EndToEnd: true}
-		if err := h.store.PutChat(c); err != nil {
+		c := Chat{Network: s.id, ID: e.ID, Name: e.Name, Phone: e.Phone, Handle: e.Handle, ServerID: e.ServerID, LastMs: e.LastMs, Unread: unread, EndToEnd: !h.readable(s)}
+		if err := h.store.PutChat(c, e.Group); err != nil {
 			log.Printf("%s: store failed (%T)", s.id, err)
 			return
 		}
@@ -1075,6 +1155,14 @@ func (h *Hub) onEvent(s *slot, gen int, kind string, payload []byte) {
 		}
 		h.emit("read", ReadEvent{Network: s.id, Chat: e.Chat, MessageID: e.ID})
 	}
+}
+
+// readable is whether the network's own servers can read its chats.
+func (h *Hub) readable(s *slot) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := s.net.(Readable)
+	return ok
 }
 
 func hasFile(kind string) bool { return kind != "text" && kind != "other" }

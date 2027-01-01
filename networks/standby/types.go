@@ -13,8 +13,8 @@ import (
 
 // Version is the helper's version; Protocol the line protocol's (docs/DESKTOP.md).
 const (
-	Version  = "0.4.0"
-	Protocol = 3
+	Version  = "0.5.0"
+	Protocol = 4
 )
 
 // Account states, as docs/DESKTOP.md names them.
@@ -42,6 +42,8 @@ type Account struct {
 // LoginStep types.
 const (
 	LoginQR       = "qr"
+	LoginCode     = "code"
+	LoginCookies  = "cookies"
 	LoginComplete = "complete"
 	LoginFailed   = "failed"
 )
@@ -50,21 +52,53 @@ type LoginStep struct {
 	Network string `json:"network"`
 	Type    string `json:"type"`
 	QR      string `json:"qr"`
-	Error   string `json:"error"`
+	// Code is what the person types into the network's app on this phone.
+	Code string `json:"code"`
+	// Page is where the person logs in themselves, for a network that links with the session of its own page.
+	Page  *LoginPage `json:"page"`
+	Error string     `json:"error"`
+}
+
+// LoginPage is a network's own login page, and the cookies startLogin wants from it.
+type LoginPage struct {
+	URL string `json:"url"`
+	// Done is a regular expression that the page's address matches once the person is in; the cookies count only then.
+	Done    string        `json:"done"`
+	Cookies []LoginCookie `json:"cookies"`
+}
+
+type LoginCookie struct {
+	Name     string `json:"name"`
+	Domain   string `json:"domain"`
+	Required bool   `json:"required"`
+}
+
+// Login is how to link a network: by a QR code when it's empty, by a code for the account of Phone, or with the
+// Cookies of a session the person opened on the network's own page, as a JSON object of names and values.
+type Login struct {
+	Phone   string
+	Cookies string
 }
 
 type Chat struct {
-	Network  string `json:"network"`
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Group    bool   `json:"group"`
-	Phone    string `json:"phone"`
+	Network string `json:"network"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Group   bool   `json:"group"`
+	Phone   string `json:"phone"`
+	// Handle is the other person's name on the network, where it has those. ServerID is what a server's bridge calls the
+	// chat, where that differs from ID.
+	Handle   string `json:"handle"`
+	ServerID string `json:"serverId"`
 	LastMs   int64  `json:"lastMs"`
 	Unread   int    `json:"unread"`
 	EndToEnd bool   `json:"endToEnd"`
 	// Preview is the newest message's text, its kind when it has none, or "deleted"; "" before any message.
 	Preview       string `json:"preview"`
 	PreviewFromMe bool   `json:"previewFromMe"`
+	// PreviewKind is the newest message's kind, or "deleted", which Preview alone can't tell from a text that says so; ""
+	// before any message, and for one an older helper stored.
+	PreviewKind string `json:"previewKind"`
 	// SeenMs is how far someone else has read the person's messages, 0 while nobody has; SeenBy names who has read the
 	// newest of those.
 	SeenMs int64    `json:"seenMs"`
@@ -95,10 +129,20 @@ type Message struct {
 	// Edited is when its text was last changed, 0 for never. Of a Deleted one only who sent it and when is left.
 	Edited  int64 `json:"edited"`
 	Deleted bool  `json:"deleted"`
+	// Changed is what a messageChanged event is about, one of the values below; nothing else says it.
+	Changed string `json:"changed,omitempty"`
 
 	// Where its media is, and what the network takes to fetch it; neither leaves the helper.
 	path, source string
 }
+
+// What changed about a message.
+const (
+	ChangedReactions = "reactions"
+	ChangedMedia     = "media"
+	ChangedText      = "text"
+	ChangedDeleted   = "deleted"
+)
 
 // Source is what the message's network takes to fetch its media.
 func (m Message) Source() string { return m.source }
@@ -192,7 +236,8 @@ type Listener interface {
 // ErrGone is a Network's answer when nobody has a message's media any more.
 var ErrGone = errors.New("gone")
 
-// Network is one network's linked device, as the hub sees it: the Android app's Connector, with QR logins only.
+// Network is one network's linked device, as the hub sees it: the Android app's Connector. Another way to link than by a
+// QR code is one of the interfaces after it.
 // Its calls may block on the network; the hub never calls them while holding its lock, since a network may report
 // events from inside a call.
 type Network interface {
@@ -222,6 +267,27 @@ type Network interface {
 	// MarkRead sends read receipts for m and everything before it in its chat.
 	MarkRead(m Message) error
 	Close() error
+}
+
+// CodeLinker links by a code the person types into the network's app, on the phone the account is on.
+type CodeLinker interface {
+	LoginCode(phone string) (string, error)
+}
+
+// CookieLinker links with the session of the network's own login page; it returns once that is done.
+type CookieLinker interface {
+	LoginPage() LoginPage
+	LoginCookies(values string) error
+}
+
+// Named is a network that knows what its linked account is called.
+type Named interface {
+	Name() string
+}
+
+// Readable is a network whose own servers can read what people write; the others are end-to-end encrypted.
+type Readable interface {
+	Readable()
 }
 
 // Factory opens one network over its own folder.

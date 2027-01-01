@@ -75,3 +75,7 @@
   group of a hundred doesn't store a hundred rows for each message.
 - **The bridge never shows the person online.** WhatsApp would then also say who is typing, but everyone would see the
   person online whenever the phone connects, and WhatsApp on their phone would stop notifying.
+- **One program for every system** (`DESKTOP.md`, On a phone). The phone's bridge and the computer's helper did the same
+  work twice, so each lacked what the other had. `messages-standby` now does all the phone's bridge does, and Android gets
+  it as a program of its own inside the app that uses it: that app talks to it in the same lines as on a computer, and
+  stays a separate work. Until such an app has proven itself on real phones, the Bridge's Android app stays as it is.
