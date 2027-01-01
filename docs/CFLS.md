@@ -33,3 +33,5 @@ Latest release: 0.1.0 (beta).
 - New: Messages Standby for computers (0.2.0, beta). A small helper program that ConTacts desktop runs, so a Windows
   or Mac computer can stand in for WhatsApp and Signal when T's server can't be reached. It links as its own device by
   QR code, keeps chats and history on the computer and connects only when needed while on standby.
+- The changes to the WhatsApp and Instagram bridges by mautrix that run on a server are here too (`server-bridges/`): patches
+  against one exact release, tests, and a build. Each version's patches and whole source are published as tags on merge.

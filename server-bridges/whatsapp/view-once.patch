@@ -1,0 +1,11 @@
+diff --git a/pkg/msgconv/wa-media.go b/pkg/msgconv/wa-media.go
+--- a/pkg/msgconv/wa-media.go
++++ b/pkg/msgconv/wa-media.go
+@@ -69,3 +69,7 @@
+ 	preparedMedia.TypeDescription = typeName
++	if isViewOnce {
++		// The apps never save a photo or video with this mark by themselves.
++		preparedMedia.BeeperViewLimited = &event.BeeperViewLimitedMedia{Type: "count", Count: 1}
++	}
+ 	if preparedMedia.FileName != "" && preparedMedia.Body != preparedMedia.FileName {
+ 		mc.parseFormatting(preparedMedia.MessageEventContent, false, false)

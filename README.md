@@ -19,6 +19,7 @@ through a small bound service (`docs/CONTRACT.md`). Only interface definitions c
 | `android/contract` | The contract: AIDL interfaces, parcelables and constants. Messages copies this module. |
 | `android/app` | The bridge app: the service, per-network storage, the wake strategy and the page. |
 | `networks` | The Go module bound into the app with gomobile: `whatsapp` on whatsmeow, `signalbridge` on mautrix-signal's signalmeow, `instagram` on mautrix-meta's instameow, and `libsignal.sh`, which builds Signal's Rust library. `standby` and `cmd/messages-standby` are the desktop helper (`docs/DESKTOP.md`). |
+| `server-bridges` | Our changes to the WhatsApp and Instagram bridges by mautrix for running them on a server, as patches against one exact release. `release.sh` publishes each version's patches and whole source as tags. |
 | `docs` | `CONTRACT.md`, `OVERVIEW.md`, `DECISIONS.md`, `CFLS.md`, `DESKTOP.md`. |
 
 ## Building
@@ -37,5 +38,6 @@ The desktop helper, `messages-standby`, builds from `networks` with `go build ./
 ## Licence
 
 GNU Affero General Public License v3.0 only (`LICENSE`), except `android/contract`, which is MIT
-(`android/contract/LICENSE`) so that Messages can copy it. Each Go dependency keeps its own licence; see
+(`android/contract/LICENSE`) so that Messages can copy it, and `server-bridges`, which keeps the bridges' own
+"version 3 or any later version". Each Go dependency keeps its own licence; see
 `docs/OVERVIEW.md`, Licences.

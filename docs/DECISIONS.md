@@ -62,3 +62,6 @@
 - **Reactions** are one per person, as WhatsApp, Signal and Instagram have them (contract version 4). `react` waits for
   the network, unlike `send`: Messages shows the reaction at once and only needs to know when to take it back. A
   reaction taken back is kept as an empty one, so an older copy from a history sync can't return it.
+- **Our changes to the server bridges are published by the merge, not by hand** (`server-bridges/release.sh`). A server
+  builds its image from the public tag, so a change that isn't public can't run there. The whole changed source has a
+  tag of its own, because patches alone aren't the source in the form one works on.

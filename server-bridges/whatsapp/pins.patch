@@ -1,0 +1,107 @@
+diff --git a/pkg/connector/capabilities.go b/pkg/connector/capabilities.go
+index be4b0aa..eb4406b 100644
+--- a/pkg/connector/capabilities.go
++++ b/pkg/connector/capabilities.go
+@@ -56,7 +56,8 @@ func (wa *WhatsAppConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilit
+ }
+ 
+ func (wa *WhatsAppConnector) GetBridgeInfoVersion() (info, caps int) {
+-	return 1, 12
++	// 12 is upstream's; ours is apart from its numbers, so a change of either sends every room its features again.
++	return 1, 12_001
+ }
+ 
+ const WAMaxFileSize = 2000 * 1024 * 1024
+@@ -71,7 +72,7 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
+ }
+ 
+ func capID() string {
+-	base := "fi.mau.whatsapp.capabilities.2026_11_17"
++	base := "fi.mau.whatsapp.capabilities.2026_11_17+cz.teous.pins"
+ 	if ffmpeg.Supported() {
+ 		return base + "+ffmpeg"
+ 	}
+@@ -180,6 +181,8 @@ func initCaps() {
+ 			event.StateRoomAvatar.Type:              {Level: event.CapLevelFullySupported},
+ 			event.StateTopic.Type:                   {Level: event.CapLevelFullySupported},
+ 			event.StateBeeperDisappearingTimer.Type: {Level: event.CapLevelFullySupported},
++			// Tells the apps that a PinRequest reaches WhatsApp from here.
++			event.StatePinnedEvents.Type: {Level: event.CapLevelFullySupported},
+ 		},
+ 		MemberActions: event.MemberFeatureMap{
+ 			event.MemberActionInvite: event.CapLevelFullySupported,
+@@ -212,6 +215,7 @@ func initCaps() {
+ 	whatsappDMCaps.ID = capID() + "+dm"
+ 	whatsappDMCaps.State = event.StateFeatureMap{
+ 		event.StateBeeperDisappearingTimer.Type: {Level: event.CapLevelFullySupported},
++		event.StatePinnedEvents.Type:            {Level: event.CapLevelFullySupported},
+ 	}
+ 	whatsappDMCaps.BlockUser = true
+ 	whatsappDMCaps.MemberActions = nil
+diff --git a/pkg/connector/connector.go b/pkg/connector/connector.go
+index 28c4a29..2dddafa 100644
+--- a/pkg/connector/connector.go
++++ b/pkg/connector/connector.go
+@@ -97,6 +97,7 @@ func (wa *WhatsAppConnector) Init(bridge *bridgev2.Bridge) {
+ 	initCapsOnce.Do(initCaps)
+ 	wa.Bridge = bridge
+ 	wa.MsgConv = msgconv.New(bridge)
++	wa.listenForPins()
+ 	wa.MsgConv.AnimatedStickerConfig = wa.Config.AnimatedSticker
+ 	wa.MsgConv.ExtEvPolls = wa.Config.ExtEvPolls
+ 	wa.MsgConv.DisableViewOnce = wa.Config.DisableViewOnce
+diff --git a/pkg/msgconv/from-whatsapp.go b/pkg/msgconv/from-whatsapp.go
+index 9880aa5..5037463 100644
+--- a/pkg/msgconv/from-whatsapp.go
++++ b/pkg/msgconv/from-whatsapp.go
+@@ -204,7 +204,7 @@ func (mc *MessageConverter) ToMatrix(
+ 	case waMsg.EventInviteMessage != nil:
+ 		part, contextInfo = mc.convertEventInviteMessage(ctx, waMsg.EventInviteMessage)
+ 	case waMsg.PinInChatMessage != nil:
+-		part, contextInfo = mc.convertPinInChatMessage(ctx, info, waMsg.PinInChatMessage)
++		part, contextInfo = mc.convertPinInChatMessage(ctx, info, waMsg.PinInChatMessage, waMsg.GetMessageContextInfo())
+ 	case waMsg.StatusMentionMessage != nil:
+ 		part, contextInfo = mc.convertStatusMentionMessage(ctx, info, waMsg.StatusMentionMessage)
+ 	case waMsg.GroupStatusMentionMessage != nil:
+diff --git a/pkg/msgconv/wa-misc.go b/pkg/msgconv/wa-misc.go
+index 7a7c176..6f68300 100644
+--- a/pkg/msgconv/wa-misc.go
++++ b/pkg/msgconv/wa-misc.go
+@@ -337,7 +337,28 @@ func (mc *MessageConverter) convertEventInviteMessage(ctx context.Context, msg *
+ 	})
+ }
+ 
+-func (mc *MessageConverter) convertPinInChatMessage(ctx context.Context, info *types.MessageInfo, msg *waE2E.PinInChatMessage) (*bridgev2.ConvertedMessagePart, *waE2E.ContextInfo) {
++// PinField is what a pin's notice says to whoever keeps the room's pins: whether the message is pinned, and until when.
++const PinField = "cz.teous.pin"
++
++// maxPinDuration is the longest WhatsApp offers, for a pin that doesn't say how long it lasts.
++const maxPinDuration = 30 * 24 * time.Hour
++
++func pinExtra(info *types.MessageInfo, msg *waE2E.PinInChatMessage, msgInfo *waE2E.MessageContextInfo) map[string]any {
++	if msg.GetType() != waE2E.PinInChatMessage_PIN_FOR_ALL {
++		return map[string]any{PinField: map[string]any{"on": false}}
++	}
++	at := info.Timestamp
++	if msg.GetSenderTimestampMS() > 0 {
++		at = time.UnixMilli(msg.GetSenderTimestampMS())
++	}
++	duration := time.Duration(msgInfo.GetMessageAddOnDurationInSecs()) * time.Second
++	if duration <= 0 {
++		duration = maxPinDuration
++	}
++	return map[string]any{PinField: map[string]any{"on": true, "until": at.Add(duration).UnixMilli()}}
++}
++
++func (mc *MessageConverter) convertPinInChatMessage(ctx context.Context, info *types.MessageInfo, msg *waE2E.PinInChatMessage, msgInfo *waE2E.MessageContextInfo) (*bridgev2.ConvertedMessagePart, *waE2E.ContextInfo) {
+ 	body := "Pinned a message"
+ 	if msg.GetType() == waE2E.PinInChatMessage_UNPIN_FOR_ALL {
+ 		body = "Unpinned a message"
+@@ -357,6 +378,7 @@ func (mc *MessageConverter) convertPinInChatMessage(ctx context.Context, info *t
+ 			MsgType: event.MsgNotice,
+ 			Body:    body,
+ 		},
++		Extra: pinExtra(info, msg, msgInfo),
+ 	}, contextInfo
+ }
+ 
