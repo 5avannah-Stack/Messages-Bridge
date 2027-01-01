@@ -9,6 +9,7 @@ import cz.teous.messages.bridge.contract.AccountState
 import cz.teous.messages.bridge.contract.Chat
 import cz.teous.messages.bridge.contract.Event
 import cz.teous.messages.bridge.contract.IBridgeListener
+import cz.teous.messages.bridge.contract.LinkPreview
 import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.Reaction
@@ -546,5 +547,16 @@ class HubTest {
 
     companion object {
         const val CHAT = "10000000002@s.whatsapp.net"
+    }
+
+    /** Android passes at most 1 MB between apps in one answer, and a page can hold many links. */
+    @Test
+    fun aPageOfLinksFitsInOneAnswer() {
+        val hub = hub()
+        repeat(12) { i -> fake.sink.message(message("l$i", 100L + i).apply { link = LinkPreview().apply { url = "https://example.invalid/$i"; title = "Page $i"; image = ByteArray(60_000) } }) }
+        waitFor("the links") { hub.history(FakeConnector.ID, CHAT, 0, null, 50).messages.size == 12 }
+        val links = hub.history(FakeConnector.ID, CHAT, 0, null, 50).messages.map { it.link!! }
+        assertEquals(6, links.takeWhile { it.image != null }.size)
+        assertTrue(links.drop(6).all { it.image == null && it.title.isNotEmpty() })
     }
 }

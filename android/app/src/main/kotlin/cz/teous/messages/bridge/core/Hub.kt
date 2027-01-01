@@ -292,7 +292,16 @@ class Hub(
     fun chats(network: String, offset: Int, limit: Int): List<Chat> = slot(network).store.chats(offset.coerceAtLeast(0), limit.coerceIn(1, MAX_PAGE))
 
     fun history(network: String, chatId: String, beforeMs: Long, beforeId: String?, limit: Int): HistoryPage =
-        slot(network).store.history(chatId, beforeMs, beforeId, limit.coerceIn(1, MAX_PAGE))
+        slot(network).store.history(chatId, beforeMs, beforeId, limit.coerceIn(1, MAX_PAGE)).apply { fit(messages.asList()) }
+
+    /** Takes the links' pictures off the last of [messages] once they'd make the answer larger than Android passes between apps, 1 MB. */
+    private fun fit(messages: List<Message>) {
+        var left = MAX_PICTURES
+        for (link in messages.mapNotNull { it.link }) {
+            left -= link.image?.size ?: 0
+            if (left < 0) link.image = null
+        }
+    }
 
     fun message(network: String, chatId: String, messageId: String): Message? = slot(network).store.message(chatId, messageId)
 
@@ -479,7 +488,7 @@ class Hub(
         queue(null)
     }
 
-    fun events(afterSeq: Long, limit: Int): List<Event> = log.after(afterSeq, limit.coerceIn(1, MAX_PAGE)).mapNotNull(::materialize)
+    fun events(afterSeq: Long, limit: Int): List<Event> = log.after(afterSeq, limit.coerceIn(1, MAX_PAGE)).mapNotNull(::materialize).also { all -> fit(all.mapNotNull { it.message }) }
 
     fun ack(seq: Long) = log.ack(seq)
 
@@ -689,6 +698,7 @@ class Hub(
         const val HOLD_CONNECT_MS = 60_000L
         const val HOLD_AFTER_LOGIN_MS = 5 * 60_000L
         private const val MAX_PAGE = 500
+        private const val MAX_PICTURES = 400 * 1024
         private const val PUSH_BATCH = 50
         private const val FLUSH_MS = 30L
         private const val WAKE_GAP_MS = 2_000L

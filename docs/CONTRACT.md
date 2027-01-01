@@ -186,5 +186,6 @@ Android first whether the installed Messages answers the intent, and opens Messa
   added `Message.MEDIA_AWAY`, which an older Messages shows as a photo that isn't there, as it did before, and
   `Chat.serverId`. Version 8 added `edit`, `deleteForEveryone`, `CAP_EDIT`, `CAP_DELETE`, `TYPE_CHANGED` with
   `Message.editedMs` and `Message.deleted`, `TYPE_TYPING` with `Typing`, `Chat.seenMs` and `Chat.seenBy`, and what the
-  newest message is, for the list: `Chat.lastKind`, `lastFromMe`, `lastDeleted`.
+  newest message is, for the list: `Chat.lastKind`, `lastFromMe`, `lastDeleted`. Version 9 added `Message.link` with
+  `LinkPreview`, the card the sender's app made for an address in the text.
 - A change lands in this repo and in Messages' copy (`android/app/src/main/aidl` and the Kotlin file) on the same day.

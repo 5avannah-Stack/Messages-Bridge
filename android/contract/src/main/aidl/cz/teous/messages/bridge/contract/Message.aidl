@@ -2,6 +2,7 @@
 // Part of the Messages Bridge contract (docs/CONTRACT.md). Append only: never reorder, remove or retype a field.
 package cz.teous.messages.bridge.contract;
 
+import cz.teous.messages.bridge.contract.LinkPreview;
 import cz.teous.messages.bridge.contract.Reaction;
 
 /** One message. Media isn't inside: Messages reads it with openMedia() once mediaState is READY or AWAY. */
@@ -49,4 +50,6 @@ parcelable Message {
     long editedMs;
     /** Version 8. It was deleted for everyone: only who sent it and when is left. */
     boolean deleted;
+    /** Version 9. The card for an address in its text; null without one, and once the text was edited. */
+    @nullable LinkPreview link;
 }
