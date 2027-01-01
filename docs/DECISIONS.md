@@ -2,7 +2,7 @@
 
 ## Settled by T
 
-1. **A separate, open-source app** (Messages DECISIONS 39). WhatsApp, Signal and Instagram run on the person's phone in Messages Bridge, published under AGPL-3.0 at `github.com/5avannah-Stack/Messages-Bridge`, because their libraries are GPL-3.0 or AGPL-3.0 and bundling them would open Messages' source. Messages stays closed, keeps every screen and talks to this app on the phone. Telegram stays inside Messages on TDLib. T's own chats run on his server's bridges; this app is for everyone else, and is T's standby when his server is down.
+1. **A separate, open-source app** (Messages DECISIONS 39). WhatsApp, Signal and Instagram run on the person's phone in Messages Bridge, published under AGPL-3.0 at `github.com/5avannah-Stack/Messages-Bridge`, because their libraries are GPL-3.0 or AGPL-3.0 and bundling them would open Messages' source. Messages stays closed, keeps every screen and talks to this app on the phone. Telegram stays inside Messages on TDLib. Somebody with bridges on a server of their own has their chats there; this app is for everyone else, and is their standby when that server is down.
 2. **Installed with Messages.** TStore lists it in the same folder as Messages; people install both.
 3. **The contract** (`CONTRACT.md`). Messages binds one AIDL service, network-agnostic and modelled on bridgev2's provisioning, with stored events that survive either app being killed. Messages is trusted by its signing certificate: a `knownSigner` permission on API 31 and up, and a check in code on every call on all versions.
 4. **One sentence.** The app's page is one true sentence about whether the chats reach Messages, and it changes when something
@@ -50,7 +50,7 @@
 - Signal links only by a QR code scanned with Signal on another phone (`OVERVIEW.md`, Signal), so the bridge's Signal
   serves accounts whose main phone isn't the one running Messages.
 - **The desktop helper** (Messages DECISIONS 57; `DESKTOP.md`). `messages-standby` lets ConTacts desktop stand in for
-  T's server bridges on a computer: WhatsApp and Signal only (Instagram stays on the phone, since each extra session
+  a person's own server of bridges on a computer: WhatsApp and Signal only (Instagram stays on the phone, since each extra session
   raises the chance Meta challenges the account), logging in by QR code, and a line protocol over standard input and
   output, so ConTacts stays closed source and the helper is its own AGPL program from this repo. On Windows it is built
   with llvm-mingw against libsignal's `x86_64-pc-windows-gnullvm` build, since Go's cgo can't link MSVC libraries.

@@ -3,7 +3,7 @@ package cz.teous.messages.bridge.ui
 import cz.teous.messages.bridge.contract.AccountState
 import cz.teous.messages.bridge.contract.BridgeContract
 
-/** Whether Messages is here, and whether it's T's (the bridge talks only to Messages signed with his key). */
+/** Whether Messages is here, and whether it's the real one (the bridge talks only to Messages signed with its own key). */
 enum class MessagesApp { Missing, Foreign, Ready }
 
 /** The bridge's notification access: on, off, or off because Android may have refused the switch. */

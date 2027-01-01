@@ -1,17 +1,16 @@
 # Desktop standby helper
 
 `messages-standby` is the bridge's desktop form: a small command-line program that ConTacts desktop (closed source)
-starts next to itself on Windows and macOS, so a computer can stand in for T's server bridges when the server can't be
-reached (Messages DECISIONS 46 and 57). It carries WhatsApp and Signal only; Instagram stays on the phone (T,
-2026-12-04), since every extra Instagram session raises the chance Meta challenges the account.
+starts next to itself on Windows and macOS, so a computer can stand in for a person's own server of bridges when that can't be
+reached (Messages DECISIONS 46 and 57). It carries WhatsApp and Signal only; Instagram stays on the phone, since every extra Instagram session raises the chance Meta challenges the account.
 
 It is this repo's Go code (`networks/whatsapp`, `networks/signalbridge`) with a store and a line protocol around it,
 built as its own executable and published under AGPL-3.0 here. ConTacts ships it beside its own binary and talks to it
 only over the helper's standard input and output, so ConTacts' code stays closed: the two are separate programs.
 
 Each computer links as its own linked device, like the phone's standby: never a copy of the server's session, since the
-server's bridge keeps running when only its tunnel is down. WhatsApp allows four linked devices; T's server, phone, PC
-and Mac use all four.
+server's bridge can keep running while nobody reaches it. WhatsApp allows four linked devices, and a server, a phone
+and two computers use all four.
 
 ## Running
 
@@ -22,7 +21,7 @@ messages-standby --data <folder>
 `<folder>` is ConTacts' app data folder plus `standby` (`%APPDATA%\cz.teous.contacts\standby`,
 `~/Library/Application Support/cz.teous.contacts/standby`). Each network keeps its store in a subfolder
 (`whatsapp/`, `signal/`) and the helper keeps its chats, messages and settings in `standby.db`. The folder holds the
-devices' keys: whoever copies it can read and send as T, so it lives only in the user's own app data, never in a
+devices' keys: whoever copies it can read and send as the person, so it lives only in the user's own app data, never in a
 synced or backed-up folder.
 
 One helper runs per computer user. A second start on the same folder exits at once with code 3 (a lock file,
@@ -62,8 +61,8 @@ isn't JSON is answered with `"id": null` and `bad_request`; an unknown method wi
 | `media` | `{network, chat, messageId}` | `{path, mime}`: the message's file in the helper's folder, to read and never to change. One that isn't here is fetched first, which takes as long as the network does. `gone` when nobody has it any more, or the message came before the helper kept where its file is |
 | `markRead` | `{network, chat, messageId}` | `null` |
 
-Logging in on a computer is by QR code only: WhatsApp's QR is scanned with WhatsApp on T's phone (Linked devices →
-Link a device), Signal's with Signal on his phone. Both renew themselves while waiting. `startLogin` on a linked
+Logging in on a computer is by QR code only: WhatsApp's QR is scanned with WhatsApp on the person's phone (Linked devices →
+Link a device), Signal's with Signal on their phone. Both renew themselves while waiting. `startLogin` on a linked
 network answers `bad_request`. A new link stays connected for 5 minutes at least, for the history that follows.
 
 `limit` is 50 when omitted, at most 500. `connect`, `send` and `markRead` answer `not_logged_in` for a network that
@@ -110,7 +109,7 @@ and `sender` is empty for the person's own.
 | `account` | `Account` | An account's state or standby flag changed. |
 | `login` | `LoginStep` | A login's next step: a renewed QR code, `complete` or `failed`. |
 | `chat` | `Chat` | A chat is new or changed. |
-| `message` | `Message` | A message arrived, live, from another of T's devices, or from history (`history: true`). A live one is followed by its chat's `chat` event. |
+| `message` | `Message` | A message arrived, live, from another of the person's devices, or from history (`history: true`). A live one is followed by its chat's `chat` event. |
 | `messageChanged` | `Message` | Something about a message it already has changed: its reactions, its media, its text, or it was deleted. |
 | `typing` | `{network, chat, sender, senderName, typing}` | Someone is writing, or stopped. Nothing says when they just leave, so the client ends it after a while by itself. Only Signal tells; WhatsApp does only for a device that shows itself online. |
 | `send` | `{localId, network, chat, id, ok, error}` | A `send` ended. A sent text first comes back as a `message` with `fromMe: true` and its `localId`, then its chat's `chat` event with the new `lastMs` and preview, as on the phone (`CONTRACT.md`, Sending). A send that can't connect within 30 seconds ends with `error: "offline"`; one the helper was stopped in the middle of ends with `"interrupted"` when it next starts. |
@@ -130,7 +129,7 @@ while the computer is offline, is tried again an hour later. ConTacts decides wh
 
 ## Building
 
-`networks/cmd/messages-standby`. Windows x64 on Teodor-PC and macOS on T's MacBook, each natively, since Signal's
+`networks/cmd/messages-standby`. Windows x64 and macOS, each built natively on its own system, since Signal's
 package links libsignal's Rust library through cgo (`networks/libsignal.sh`, the host target). The output is named for
 Tauri's sidecar convention, `messages-standby-<target-triple>[.exe]`, by the triple ConTacts is built for, and
 attached to this repo's release as well as copied into ConTacts' `desktop/src-tauri/binaries/` for its installer.
@@ -140,7 +139,7 @@ attached to this repo's release as well as copied into ConTacts' `desktop/src-ta
 Windows' own DLLs. It is still named `messages-standby-x86_64-pc-windows-msvc.exe`, the triple of ConTacts' Windows
 build, which is what Tauri looks for. In Git Bash, with Go, rustup, llvm-mingw, CMake, Ninja and protoc on `PATH`,
 `PROTOC` set, and `LIBCLANG_PATH` and `BINDGEN_EXTRA_CLANG_ARGS="-resource-dir <llvm-mingw>/lib/clang/<version>"` for
-bindgen (Teodor-PC: `. D:/Tools/bin/libsignal-env.sh`):
+bindgen:
 
 ```sh
 cd networks && ./libsignal.sh host

@@ -16,7 +16,7 @@
     <!-- The phone stays awake for a wake's short window (Hub.hold). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- The page checks that Messages is installed and is T's, opens it, and opens its page in TStore. -->
+    <!-- The page checks that Messages is installed and is the real one, opens it, and opens its page in TStore. -->
     <queries>
         <package android:name="cz.teous.messages" />
         <package android:name="cz.teous.tstore" />
