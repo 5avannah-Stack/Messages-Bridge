@@ -1,5 +1,6 @@
 package cz.teous.messages.bridge.core
 
+import android.database.sqlite.SQLiteDatabase
 import android.app.Application
 import org.robolectric.RuntimeEnvironment
 import cz.teous.messages.bridge.contract.Chat
@@ -53,23 +54,38 @@ class NetworkStoreTest {
     /** A store from before contract 7 keeps what it has, and learns how to fetch a photo when history brings it again. */
     @Test
     fun anOlderStoreIsBroughtUpToDate() {
-        store.putMessage(Message().apply { chatId = "c"; id = "p"; timeMs = 1; kind = Message.KIND_IMAGE })
-        store.writableDatabase.apply {
-            execSQL("ALTER TABLE message DROP COLUMN source")
-            execSQL("ALTER TABLE chat DROP COLUMN server_id")
-            version = 2
+        SQLiteDatabase.openOrCreateDatabase(File(dir, "bridge.db"), null).use { old ->
+            old.execSQL(
+                """CREATE TABLE chat (
+                    id TEXT PRIMARY KEY, name TEXT, type INTEGER NOT NULL, phone TEXT, handle TEXT,
+                    last_ms INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, preview TEXT,
+                    e2ee INTEGER NOT NULL DEFAULT 0)""",
+            )
+            old.execSQL(
+                """CREATE TABLE message (
+                    chat_id TEXT NOT NULL, id TEXT NOT NULL, sender_id TEXT, sender_name TEXT, sender_phone TEXT,
+                    from_me INTEGER NOT NULL, time_ms INTEGER NOT NULL, kind INTEGER NOT NULL, text TEXT, mime TEXT,
+                    file_name TEXT, size INTEGER NOT NULL DEFAULT 0, duration_s INTEGER NOT NULL DEFAULT 0,
+                    media_state INTEGER NOT NULL DEFAULT 0, media_path TEXT, history INTEGER NOT NULL DEFAULT 0,
+                    reply_to TEXT, local_id TEXT, PRIMARY KEY (chat_id, id))""",
+            )
+            old.execSQL(
+                """CREATE TABLE reaction (
+                    chat_id TEXT NOT NULL, message_id TEXT NOT NULL, who TEXT NOT NULL, name TEXT,
+                    emoji TEXT NOT NULL, time_ms INTEGER NOT NULL, PRIMARY KEY (chat_id, message_id, who))""",
+            )
+            old.execSQL("INSERT INTO chat (id, type) VALUES ('c', ${Chat.TYPE_DIRECT})")
+            old.execSQL("INSERT INTO message (chat_id, id, from_me, time_ms, kind) VALUES ('c', 'p', 0, 1, ${Message.KIND_IMAGE})")
+            old.version = 2
         }
-        store.close()
-        NetworkStore(context, "fake", dir).use { again ->
-            val photo = again.message("c", "p")!!
-            assertEquals(Message.MEDIA_NONE, photo.mediaState)
-            assertFalse(again.putMessage(photo.apply { mime = "image/jpeg" }, "where"))
-            assertEquals(Message.MEDIA_AWAY, again.message("c", "p")!!.mediaState)
-            assertEquals("where", again.source("c", "p"))
-            again.putChat(Chat().apply { id = "c"; unread = -1; serverId = "synthetic" })
-            again.putChat(Chat().apply { id = "c"; unread = -1 })
-            assertEquals("synthetic", again.chat("c")!!.serverId)
-        }
+        val photo = store.message("c", "p")!!
+        assertEquals(Message.MEDIA_NONE, photo.mediaState)
+        assertFalse(store.putMessage(photo.apply { mime = "image/jpeg" }, "where"))
+        assertEquals(Message.MEDIA_AWAY, store.message("c", "p")!!.mediaState)
+        assertEquals("where", store.source("c", "p"))
+        store.putChat(Chat().apply { id = "c"; unread = -1; serverId = "synthetic" })
+        store.putChat(Chat().apply { id = "c"; unread = -1 })
+        assertEquals("synthetic", store.chat("c")!!.serverId)
     }
 
     @Test
