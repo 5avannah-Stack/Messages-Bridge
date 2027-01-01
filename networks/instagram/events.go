@@ -576,6 +576,11 @@ func errText(err error) string {
 }
 
 func (b *Bridge) emit(kind string, payload any) {
+	if s, ok := payload.(state); ok {
+		b.mu.Lock()
+		b.up = s.State == "connected"
+		b.mu.Unlock()
+	}
 	if b.listener == nil {
 		return
 	}

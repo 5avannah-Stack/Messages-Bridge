@@ -25,21 +25,22 @@ func must(t *testing.T, err error) {
 
 func TestStoreChatMerge(t *testing.T) {
 	s := openStore(t)
-	must(t, s.PutChat(Chat{Network: "whatsapp", ID: testChat, Name: "Test Person", Phone: testOther, LastMs: 2000, Unread: 3, EndToEnd: true}))
+	must(t, s.PutChat(Chat{Network: "whatsapp", ID: testChat, Name: "Test Person", Phone: testOther, LastMs: 2000, Unread: 3, EndToEnd: true}, nil))
 	// A later report without a name, with older activity and unread -1, keeps what's stored.
-	must(t, s.PutChat(Chat{Network: "whatsapp", ID: testChat, LastMs: 1000, Unread: -1, EndToEnd: true}))
+	must(t, s.PutChat(Chat{Network: "whatsapp", ID: testChat, LastMs: 1000, Unread: -1, EndToEnd: true}, nil))
 	c, ok, err := s.Chat("whatsapp", testChat)
 	must(t, err)
 	if !ok || c.Name != "Test Person" || c.Phone != testOther || c.LastMs != 2000 || c.Unread != 3 || !c.EndToEnd {
 		t.Fatalf("merged chat = %+v", c)
 	}
 	// A pairing sync's count replaces it.
-	must(t, s.PutChat(Chat{Network: "whatsapp", ID: testChat, Unread: 0}))
+	must(t, s.PutChat(Chat{Network: "whatsapp", ID: testChat, Unread: 0}, nil))
 	if c, _, _ := s.Chat("whatsapp", testChat); c.Unread != 0 {
 		t.Fatalf("unread = %d, want 0", c.Unread)
 	}
 	// A new chat with unread -1 starts at 0.
-	must(t, s.PutChat(Chat{Network: "signal", ID: "group", Group: true, Unread: -1}))
+	yes := true
+	must(t, s.PutChat(Chat{Network: "signal", ID: "group", Group: true, Unread: -1}, &yes))
 	if c, _, _ := s.Chat("signal", "group"); c.Unread != 0 || !c.Group {
 		t.Fatalf("new chat = %+v", c)
 	}
@@ -111,8 +112,8 @@ func TestStoreSettingsAndWipe(t *testing.T) {
 	must(t, s.SetStandby("whatsapp", true))
 	must(t, s.SetLastUp("whatsapp", 5000))
 	must(t, s.SetStandby("signal", true))
-	must(t, s.PutChat(Chat{Network: "whatsapp", ID: testChat}))
-	must(t, s.PutChat(Chat{Network: "signal", ID: "other"}))
+	must(t, s.PutChat(Chat{Network: "whatsapp", ID: testChat}, nil))
+	must(t, s.PutChat(Chat{Network: "signal", ID: "other"}, nil))
 	must(t, s.PutSend("whatsapp", "local-1", testChat, sendQueued, "", "", 1))
 	standby, lastUp, err := s.Settings("whatsapp")
 	must(t, err)

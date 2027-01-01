@@ -21,7 +21,7 @@ func newWire(t *testing.T, e *env) *wire {
 	outR, outW := io.Pipe()
 	srv := NewServer(outW)
 	// The hub's events go out on the same stream as the answers.
-	e.hub.emit = srv.Emit
+	e.hub.push = srv.Push
 	w := &wire{t: t, in: inW, lines: make(chan map[string]any, 100), done: make(chan error, 1)}
 	go func() {
 		sc := bufio.NewScanner(outR)

@@ -38,6 +38,9 @@ Latest release: 0.1.0 (beta).
   they're opened, and a live photo that failed to download can be opened again too. An Instagram album brings all its photos
   and videos, not only the first, and albums in Signal's history are whole. Contract version 7 (`MEDIA_AWAY`,
   `Chat.serverId`). Needs the Messages release that asks for them; with an older one the label stays.
+- Messages Standby 0.5.0 is one program for computers and Android phones. On a phone it has Instagram, signs in to WhatsApp
+  by a code and to Instagram with its own login page, connects only when the app that carries it asks, and keeps every event
+  until that app confirms it. Protocol 4. Nothing changes for a computer, and no app on phones uses it yet.
 - Messages Standby for computers 0.3.0: reactions, replies, and photos, videos, voice notes and files both ways, older ones
   included. Protocol 2 (`react`, `media`, `send` with `replyTo` and `file`, the event `messageChanged`). What a computer
   already has stays, and nobody signs in again.

@@ -2,6 +2,7 @@ package standby
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -37,12 +38,13 @@ func (s *Server) write(v any) {
 	}
 }
 
-// Emit pushes an event.
-func (s *Server) Emit(event string, data any) {
+// Push pushes an event, with its seq when the hub keeps it until it's confirmed.
+func (s *Server) Push(event string, seq int64, data any) {
 	s.write(struct {
 		Event string `json:"event"`
+		Seq   int64  `json:"seq,omitempty"`
 		Data  any    `json:"data"`
-	}{event, data})
+	}{event, seq, data})
 }
 
 type request struct {
@@ -66,6 +68,25 @@ type params struct {
 	ReplyTo   string `json:"replyTo"`
 	Emoji     string `json:"emoji"`
 	File      *File  `json:"file"`
+
+	Phone   string            `json:"phone"`
+	Cookies map[string]string `json:"cookies"`
+	On      *bool             `json:"on"`
+	Seconds int               `json:"seconds"`
+	Seq     int64             `json:"seq"`
+}
+
+// login is how startLogin is to link.
+func (p params) login() (Login, error) {
+	how := Login{Phone: p.Phone}
+	if len(p.Cookies) > 0 {
+		values, err := json.Marshal(p.Cookies)
+		if err != nil {
+			return how, err
+		}
+		how.Cookies = string(values)
+	}
+	return how, nil
 }
 
 type Info struct {
@@ -146,7 +167,11 @@ func (s *Server) call(hub *Hub, method string, raw json.RawMessage) (any, error)
 	case "accounts":
 		return hub.Accounts(), nil
 	case "startLogin":
-		return hub.StartLogin(p.Network)
+		how, err := p.login()
+		if err != nil {
+			return nil, err
+		}
+		return hub.StartLogin(p.Network, how)
 	case "cancelLogin":
 		return nil, hub.CancelLogin(p.Network)
 	case "logout":
@@ -160,6 +185,8 @@ func (s *Server) call(hub *Hub, method string, raw json.RawMessage) (any, error)
 		return nil, hub.Connect(p.Network)
 	case "chats":
 		return hub.Chats(p.Network, p.Offset, p.Limit)
+	case "message":
+		return hub.Message(p.Network, p.Chat, p.MessageID)
 	case "history":
 		return hub.History(p.Network, p.Chat, p.BeforeMs, p.BeforeID, p.Limit)
 	case "send":
@@ -174,6 +201,19 @@ func (s *Server) call(hub *Hub, method string, raw json.RawMessage) (any, error)
 		return hub.Media(p.Network, p.Chat, p.MessageID)
 	case "markRead":
 		return nil, hub.MarkRead(p.Network, p.Chat, p.MessageID)
+	case "listen":
+		if p.On == nil {
+			return nil, errorf(CodeBadRequest, "no on")
+		}
+		return nil, hub.Listen(*p.On)
+	case "wake":
+		return nil, hub.Wake(p.Network, time.Duration(p.Seconds)*time.Second)
+	case "catchUp":
+		return hub.CatchUp(context.Background()), nil
+	case "events":
+		return hub.Events(p.Seq, p.Limit)
+	case "ack":
+		return nil, hub.Ack(p.Seq)
 	}
 	return nil, errorf(CodeUnsupported, "unknown method %q", method)
 }

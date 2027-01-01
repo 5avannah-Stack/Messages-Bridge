@@ -65,6 +65,18 @@ func (f *fakeNet) Account() (string, string) {
 func (f *fakeNet) LoginQR() (string, error) { return "qr-1", nil }
 func (f *fakeNet) CancelLogin()             {}
 
+func (f *fakeNet) LoginCode(phone string) (string, error) { return "CODE-" + phone, nil }
+
+func (f *fakeNet) LoginCookies(values string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if values != `{"session":"synthetic"}` {
+		return errors.New("checkpoint")
+	}
+	f.linked = true
+	return nil
+}
+
 func (f *fakeNet) Connect() error {
 	f.mu.Lock()
 	f.connects++
@@ -186,6 +198,7 @@ func (c *clock) advance(d time.Duration) {
 type event struct {
 	Name string
 	Data any
+	Seq  int64
 }
 
 type recorder struct {
@@ -193,10 +206,10 @@ type recorder struct {
 	events []event
 }
 
-func (r *recorder) emit(name string, data any) {
+func (r *recorder) push(name string, seq int64, data any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.events = append(r.events, event{name, data})
+	r.events = append(r.events, event{name, data, seq})
 }
 
 func (r *recorder) all(name string) []any {
@@ -221,11 +234,19 @@ type env struct {
 	rec   *recorder
 	nets  []*fakeNet // every fakeNet opened, the current one last
 	link  bool       // whether the next fakeNet starts linked
+	phone bool       // a hub for a phone
 }
 
 func newEnv(t *testing.T, linked bool) *env {
 	t.Helper()
 	e := &env{t: t, dir: t.TempDir(), clock: &clock{t: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}, rec: &recorder{}, link: linked}
+	e.open()
+	return e
+}
+
+func newPhoneEnv(t *testing.T, linked bool) *env {
+	t.Helper()
+	e := &env{t: t, dir: t.TempDir(), clock: &clock{t: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}, rec: &recorder{}, link: linked, phone: true}
 	e.open()
 	return e
 }
@@ -243,7 +264,11 @@ func (e *env) open() {
 		e.nets = append(e.nets, n)
 		return n, nil
 	}}
-	hub, err := NewHub(e.dir, store, []Factory{factory}, e.rec.emit, e.clock.now)
+	open := NewHub
+	if e.phone {
+		open = NewPhoneHub
+	}
+	hub, err := open(e.dir, store, []Factory{factory}, e.rec.push, e.clock.now)
 	if err != nil {
 		e.t.Fatal(err)
 	}

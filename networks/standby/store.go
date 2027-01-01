@@ -63,19 +63,26 @@ func OpenStore(path string) (*Store, error) {
 		`CREATE TABLE IF NOT EXISTS seen (
 			network TEXT NOT NULL, chat TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL, up_to_ms INTEGER NOT NULL,
 			PRIMARY KEY (network, chat, who))`,
+		// What the phone's client hasn't confirmed yet (phone.go). A row names what happened; the store has the rest.
+		`CREATE TABLE IF NOT EXISTS event (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL, network TEXT NOT NULL, chat TEXT NOT NULL, id TEXT NOT NULL)`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("store tables: %w", err)
 		}
 	}
-	for _, columns := range [][]string{
-		// Protocol 2, then 3.
-		{"source TEXT NOT NULL DEFAULT ''", "mime TEXT NOT NULL DEFAULT ''", "file_name TEXT NOT NULL DEFAULT ''", "size INTEGER NOT NULL DEFAULT 0",
-			"seconds INTEGER NOT NULL DEFAULT 0", "media TEXT NOT NULL DEFAULT ''", "path TEXT NOT NULL DEFAULT ''"},
-		{"edited_ms INTEGER NOT NULL DEFAULT 0", "deleted INTEGER NOT NULL DEFAULT 0"},
+	for _, add := range []struct {
+		table   string
+		columns []string
+	}{
+		// Protocol 2, then 3, then 4.
+		{"message", []string{"source TEXT NOT NULL DEFAULT ''", "mime TEXT NOT NULL DEFAULT ''", "file_name TEXT NOT NULL DEFAULT ''", "size INTEGER NOT NULL DEFAULT 0",
+			"seconds INTEGER NOT NULL DEFAULT 0", "media TEXT NOT NULL DEFAULT ''", "path TEXT NOT NULL DEFAULT ''"}},
+		{"message", []string{"edited_ms INTEGER NOT NULL DEFAULT 0", "deleted INTEGER NOT NULL DEFAULT 0"}},
+		{"chat", []string{"handle TEXT NOT NULL DEFAULT ''", "server_id TEXT NOT NULL DEFAULT ''", "preview_kind TEXT NOT NULL DEFAULT ''"}},
 	} {
-		if err := addColumns(db, columns); err != nil {
+		if err := addColumns(db, add.table, add.columns); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("store columns: %w", err)
 		}
@@ -83,11 +90,11 @@ func OpenStore(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-// addColumns gives a store made before them a message's columns, all or none; what it holds stays.
-func addColumns(db *sql.DB, columns []string) error {
+// addColumns gives a table made before them its columns, all or none; what it holds stays.
+func addColumns(db *sql.DB, table string, columns []string) error {
 	first, _, _ := strings.Cut(columns[0], " ")
 	var has int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('message') WHERE name = ?`, first).Scan(&has); err != nil || has > 0 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, first).Scan(&has); err != nil || has > 0 {
 		return err
 	}
 	tx, err := db.Begin()
@@ -96,7 +103,7 @@ func addColumns(db *sql.DB, columns []string) error {
 	}
 	defer tx.Rollback()
 	for _, column := range columns {
-		if _, err := tx.Exec(`ALTER TABLE message ADD COLUMN ` + column); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column); err != nil {
 			return err
 		}
 	}
@@ -106,22 +113,25 @@ func addColumns(db *sql.DB, columns []string) error {
 func (s *Store) Close() error { return s.db.Close() }
 
 // PutChat merges c in: empty fields keep what's stored, a negative unread keeps the count, and the last activity
-// only moves forward.
-func (s *Store) PutChat(c Chat) error {
-	_, err := s.db.Exec(`INSERT INTO chat (network, id, name, grp, phone, last_ms, unread, e2ee)
-		VALUES (?, ?, ?, ?, ?, ?, MAX(?, 0), ?)
+// only moves forward. group is null when c doesn't say whether it is one.
+func (s *Store) PutChat(c Chat, group *bool) error {
+	_, err := s.db.Exec(`INSERT INTO chat (network, id, name, grp, phone, handle, server_id, last_ms, unread, e2ee)
+		VALUES (?, ?, ?, COALESCE(?, 0), ?, ?, ?, ?, MAX(?, 0), ?)
 		ON CONFLICT (network, id) DO UPDATE SET
 			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE name END,
-			grp = excluded.grp,
+			grp = COALESCE(?, grp),
 			phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE phone END,
+			handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE handle END,
+			server_id = CASE WHEN excluded.server_id != '' THEN excluded.server_id ELSE server_id END,
 			last_ms = MAX(last_ms, excluded.last_ms),
 			unread = CASE WHEN ? >= 0 THEN excluded.unread ELSE unread END,
 			e2ee = MAX(e2ee, excluded.e2ee)`,
-		c.Network, c.ID, c.Name, c.Group, c.Phone, c.LastMs, c.Unread, c.EndToEnd, c.Unread)
+		c.Network, c.ID, c.Name, group, c.Phone, c.Handle, c.ServerID, c.LastMs, c.Unread, c.EndToEnd, group, c.Unread)
 	return err
 }
 
-const chatColumns = `network, id, name, grp, phone, last_ms, unread, e2ee, preview, preview_from_me`
+const chatColumns = `network, id, name, grp, phone, last_ms, unread, e2ee, preview, preview_from_me,
+	handle, server_id, preview_kind`
 
 func (s *Store) Chat(network, id string) (Chat, bool, error) {
 	rows, err := s.db.Query(`SELECT `+chatColumns+` FROM chat WHERE network = ? AND id = ?`, network, id)
@@ -297,7 +307,7 @@ func (s *Store) Change(network string, c change) (ids, files []string, err error
 				files = append(files, m.path)
 			}
 		}
-		if _, err := tx.Exec(`UPDATE chat SET preview = ? WHERE network = ? AND id = ? AND preview_ms = ?`, previewOf(now), network, c.chat, m.Timestamp); err != nil {
+		if _, err := tx.Exec(`UPDATE chat SET preview = ?, preview_kind = ? WHERE network = ? AND id = ? AND preview_ms = ?`, previewOf(now), previewKind(now), network, c.chat, m.Timestamp); err != nil {
 			return nil, nil, err
 		}
 		ids = append(ids, m.ID)
@@ -346,13 +356,20 @@ func previewOf(m Message) string {
 	return m.Kind
 }
 
+func previewKind(m Message) string {
+	if m.Deleted {
+		return "deleted"
+	}
+	return m.Kind
+}
+
 func scanChats(rows *sql.Rows) ([]Chat, error) {
 	defer rows.Close()
 	chats := []Chat{}
 	for rows.Next() {
 		var c Chat
 		if err := rows.Scan(&c.Network, &c.ID, &c.Name, &c.Group, &c.Phone, &c.LastMs, &c.Unread, &c.EndToEnd, &c.Preview,
-			&c.PreviewFromMe); err != nil {
+			&c.PreviewFromMe, &c.Handle, &c.ServerID, &c.PreviewKind); err != nil {
 			return nil, err
 		}
 		chats = append(chats, c)
@@ -394,14 +411,15 @@ func (s *Store) PutMessage(m Message) (bool, error) {
 		unread = 1
 	}
 	// SQLite evaluates every SET against the row as it was, so the order of the assignments doesn't matter.
-	if _, err := tx.Exec(`INSERT INTO chat (network, id, last_ms, unread, preview, preview_from_me, preview_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+	if _, err := tx.Exec(`INSERT INTO chat (network, id, last_ms, unread, preview, preview_from_me, preview_ms, preview_kind)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (network, id) DO UPDATE SET unread = unread + excluded.unread,
 			last_ms = MAX(last_ms, excluded.last_ms),
 			preview = CASE WHEN excluded.preview_ms >= preview_ms THEN excluded.preview ELSE preview END,
 			preview_from_me = CASE WHEN excluded.preview_ms >= preview_ms THEN excluded.preview_from_me ELSE preview_from_me END,
+			preview_kind = CASE WHEN excluded.preview_ms >= preview_ms THEN excluded.preview_kind ELSE preview_kind END,
 			preview_ms = MAX(preview_ms, excluded.preview_ms)`,
-		m.Network, m.Chat, m.Timestamp, unread, previewOf(m), m.FromMe, m.Timestamp); err != nil {
+		m.Network, m.Chat, m.Timestamp, unread, previewOf(m), m.FromMe, m.Timestamp, previewKind(m)); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -596,7 +614,7 @@ func (s *Store) Wipe(network string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"chat", "message", "reaction", "send", "network", "change", "seen"} {
+	for _, table := range []string{"chat", "message", "reaction", "send", "network", "change", "seen", "event"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE network = ?`, network); err != nil {
 			return err
 		}

@@ -9,7 +9,7 @@ import (
 	"cz.teous/messages-bridge/networks/whatsapp"
 )
 
-// networks are WhatsApp and Signal; Instagram stays on the phone (docs/DESKTOP.md).
+// networks are WhatsApp and Signal; a phone's build adds Instagram (instagram.go).
 var networks = []standby.Factory{
 	{ID: "whatsapp", Open: func(dir string, l standby.Listener) (standby.Network, error) {
 		b, err := whatsapp.Open(dir, l)
@@ -42,11 +42,14 @@ func (n waNet) Account() (string, string) {
 }
 
 func (n waNet) LoginQR() (string, error) { return n.b.LoginQR() }
-func (n waNet) CancelLogin()             { n.b.CancelLogin() }
-func (n waNet) Connect() error           { return n.b.Connect() }
-func (n waNet) Disconnect()              { n.b.Disconnect() }
-func (n waNet) Logout() error            { return n.b.Logout() }
-func (n waNet) Close() error             { return n.b.Close() }
+
+// LoginCode asks for a code for the account of phone, which the person types into WhatsApp there.
+func (n waNet) LoginCode(phone string) (string, error) { return n.b.PairPhone(phone) }
+func (n waNet) CancelLogin()                           { n.b.CancelLogin() }
+func (n waNet) Connect() error                         { return n.b.Connect() }
+func (n waNet) Disconnect()                            { n.b.Disconnect() }
+func (n waNet) Logout() error                          { return n.b.Logout() }
+func (n waNet) Close() error                           { return n.b.Close() }
 
 func (n waNet) Send(chat, text string, f *standby.File, quote *standby.Message) (string, error) {
 	var q *whatsapp.Quote

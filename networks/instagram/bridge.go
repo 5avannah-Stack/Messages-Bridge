@@ -50,6 +50,7 @@ type Bridge struct {
 
 	inboxAt     time.Time // when the inbox's first page was last read
 	backfilling bool      // a history pass is running (backfill.go)
+	up          bool      // the socket is open, as the last "state" event said
 
 	renewing sync.Mutex            // one at a time reads a chat again for new media addresses (later.go)
 	renewed  map[string]renewedURL // by message; under renewing
@@ -197,6 +198,13 @@ func (b *Bridge) noteSince(query string) {
 
 func loginError(err error) error {
 	return fmt.Errorf("Instagram didn't accept the login: %w", err)
+}
+
+// IsConnected says whether Instagram's socket is open.
+func (b *Bridge) IsConnected() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.up
 }
 
 // Connect opens Instagram's socket and returns; "state" events follow. A session with a saved position picks up
