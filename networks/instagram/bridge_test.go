@@ -91,6 +91,8 @@ type fake struct {
 	texts        []*slidetypes.SendTextRequest
 	medias       []*slidetypes.SendMediaRequest
 	reactions    []slidetypes.ReactionInput
+	edits        []*slidetypes.EditMessageRequest
+	unsent       []*slidetypes.UnsendMessageRequest
 	reads        []*slidetypes.MarkReadRequest
 	validation   []*slidetypes.MarkReadRequest
 	mailboxes    int
@@ -200,6 +202,14 @@ func (f *fake) SendMedia(_ context.Context, req *slidetypes.SendMediaRequest) (*
 func (f *fake) SendReaction(_ context.Context, req *slidetypes.CreateReactionRequest) (*slidetypes.SendReactionResponse, error) {
 	f.reactions = append(f.reactions, req.Input)
 	return &slidetypes.SendReactionResponse{}, nil
+}
+func (f *fake) EditMessage(_ context.Context, req *slidetypes.EditMessageRequest) (*slidetypes.EditMessageResponse, error) {
+	f.edits = append(f.edits, req)
+	return &slidetypes.EditMessageResponse{}, nil
+}
+func (f *fake) UnsendMessage(_ context.Context, req *slidetypes.UnsendMessageRequest) (*slidetypes.UnsendMessageResponse, error) {
+	f.unsent = append(f.unsent, req)
+	return &slidetypes.UnsendMessageResponse{}, nil
 }
 func (f *fake) MarkRead(_ context.Context, req *slidetypes.MarkReadRequest) (*slidetypes.MarkReadResponse, error) {
 	f.reads = append(f.reads, req)
@@ -467,6 +477,54 @@ func TestReactions(t *testing.T) {
 	}
 	if x := f.reactions; x[0].Emoji != "❤" || x[0].MessageID != "mid.synthetic1" || x[0].ThreadID != threadID || x[0].ReactionStatus != slidetypes.ReactionStatusCreated || x[1].ReactionStatus != slidetypes.ReactionStatusDeleted {
 		t.Fatalf("sent %+v", x)
+	}
+}
+
+func TestEditsUnsendsSeenAndTyping(t *testing.T) {
+	b, r, f := loggedIn(t)
+	tell := func(evt slidetypes.ClientEvent) {
+		if err := f.handler(context.Background(), evt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info := thread()
+	info.Users[0].ID = "555"
+	info.SlideReadReceipts = []slidetypes.ReadReceipt{{ParticipantFBID: friend, WatermarkTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(7)}}, {ParticipantFBID: self, WatermarkTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(8)}}}
+	b.onThread(info)
+	sender := strconv.FormatInt(friend, 10)
+	var s seen
+	if r.nextOf(t, "seen", &s); s.Chat != threadID || s.Sender != sender || s.Name != "Synthetic Friend" || s.UpToMs != 7 {
+		t.Fatalf("seen %+v", s)
+	}
+	change := &slidetypes.EditMessageEvent{MessageID: "mid.synthetic1", TextBody: "better"}
+	change.SlideEditHistoryEntry.TimestampMS = jsontime.UnixMilliString{Time: time.UnixMilli(9)}
+	tell(&slidetypes.Delta{ThreadIGID: threadID, Data: change})
+	var e edited
+	if r.nextOf(t, "edited", &e); e != (edited{Chat: threadID, ID: "mid.synthetic1", Text: "better", Timestamp: 9}) {
+		t.Fatalf("edited %+v", e)
+	}
+	tell(&slidetypes.Delta{ThreadIGID: threadID, Data: &slidetypes.DeleteMessageEvent{MessageID: "mid.synthetic1"}})
+	var d deleted
+	if r.nextOf(t, "deleted", &d); d != (deleted{Chat: threadID, ID: "mid.synthetic1"}) {
+		t.Fatalf("deleted %+v", d)
+	}
+	// Typing names people by their Instagram id.
+	tell(&slidetypes.TypingNotification{ThreadID: threadID, SenderID: 555, ActivityStatus: 1})
+	var w typing
+	if r.nextOf(t, "typing", &w); w != (typing{Chat: threadID, Sender: sender, Name: "Synthetic Friend", On: true}) {
+		t.Fatalf("typing %+v", w)
+	}
+	if err := b.Edit(threadID, "mid.own", "mine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Delete(threadID, "mid.album|2"); err != nil {
+		t.Fatal(err)
+	}
+	if x := f.edits[0]; x.ThreadID != threadID || x.TargetMessageID != "mid.own" || x.Body.Value != "mine" {
+		t.Fatalf("edit %+v", x)
+	}
+	if x := f.unsent[0]; x.MessageID != "mid.album" || x.SendData.ThreadID != longID {
+		t.Fatalf("unsend %+v", x)
 	}
 }
 

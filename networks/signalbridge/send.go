@@ -70,7 +70,7 @@ func (b *Bridge) SendMedia(chatID, path, kind, mime, caption, fileName string, s
 
 // React gives a message the person's reaction, or takes back the one they gave (emoji names it then, as Signal asks).
 func (b *Bridge) React(chatID, messageID, emoji string, remove bool) error {
-	author, id, err := parseMessageID(messageID)
+	author, id, err := parseMessageID(b.latest(messageID))
 	if err != nil {
 		return err
 	}
@@ -85,6 +85,50 @@ func (b *Bridge) React(chatID, messageID, emoji string, remove bool) error {
 		return nil
 	})
 	return err
+}
+
+// Edit changes the text of one of the person's text messages. replyTo is the message it answers, if any, since Signal's edit
+// replaces everything the message had.
+func (b *Bridge) Edit(chatID, id, text, replyTo string) error {
+	_, target, err := parseMessageID(b.latest(id))
+	if err != nil {
+		return err
+	}
+	cli := b.client()
+	if cli == nil {
+		return ErrNotLinked
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	dm, err := b.dataMessage(ctx, cli, replyTo, func(_ context.Context, _ *signalmeow.Client, dm *signalpb.DataMessage) error {
+		dm.Body = proto.String(text)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := deliver(ctx, cli, chatID, signalmeow.WrapEditMessage(&signalpb.EditMessage{TargetSentTimestamp: proto.Uint64(target), DataMessage: dm})); err != nil {
+		return err
+	}
+	b.noteVersion(messageID(cli.Store.ACI, dm.GetTimestamp()), id)
+	b.emit("edited", edited{Chat: chatID, ID: id, Text: text, Timestamp: int64(dm.GetTimestamp())})
+	return nil
+}
+
+// Delete deletes one of the person's messages for everyone, with every photo sent in it.
+func (b *Bridge) Delete(chatID, id string) error {
+	author, target, err := parseMessageID(b.latest(id))
+	if err != nil {
+		return err
+	}
+	if _, err := b.send(chatID, "", func(_ context.Context, _ *signalmeow.Client, dm *signalpb.DataMessage) error {
+		dm.Delete = &signalpb.DataMessage_Delete{TargetSentTimestamp: proto.Uint64(target)}
+		return nil
+	}); err != nil {
+		return err
+	}
+	b.emit("deleted", deleted{Chat: chatID, ID: b.original(messageID(author, target))})
+	return nil
 }
 
 var (
@@ -107,12 +151,23 @@ func (b *Bridge) send(chatID, replyTo string, fill func(context.Context, *signal
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	ts := timestamp()
-	dm := &signalpb.DataMessage{Timestamp: proto.Uint64(ts)}
+	dm, err := b.dataMessage(ctx, cli, replyTo, fill)
+	if err != nil {
+		return "", err
+	}
+	if err := deliver(ctx, cli, chatID, signalmeow.WrapDataMessage(dm)); err != nil {
+		return "", err
+	}
+	return messageID(cli.Store.ACI, dm.GetTimestamp()), nil
+}
+
+// dataMessage is a message with what fill puts in it, what it answers, and a long text as Signal carries one.
+func (b *Bridge) dataMessage(ctx context.Context, cli *signalmeow.Client, replyTo string, fill func(context.Context, *signalmeow.Client, *signalpb.DataMessage) error) (*signalpb.DataMessage, error) {
+	dm := &signalpb.DataMessage{Timestamp: proto.Uint64(timestamp())}
 	if replyTo != "" {
-		author, id, err := parseMessageID(replyTo)
+		author, id, err := parseMessageID(b.latest(replyTo))
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		dm.Quote = &signalpb.DataMessage_Quote{
 			Id:              proto.Uint64(id),
@@ -121,12 +176,12 @@ func (b *Bridge) send(chatID, replyTo string, fill func(context.Context, *signal
 		}
 	}
 	if err := fill(ctx, cli, dm); err != nil {
-		return "", err
+		return nil, err
 	}
 	if body := dm.GetBody(); len(body) > maxInline {
 		att, err := upload(ctx, cli, []byte(body))
 		if err != nil {
-			return "", fmt.Errorf("upload long text: %w", err)
+			return nil, fmt.Errorf("upload long text: %w", err)
 		}
 		att.ContentType = proto.String(longText)
 		dm.Attachments = append([]*signalpb.AttachmentPointer{att}, dm.Attachments...)
@@ -136,10 +191,7 @@ func (b *Bridge) send(chatID, replyTo string, fill func(context.Context, *signal
 		}
 		dm.Body = proto.String(body[:cut])
 	}
-	if err := deliver(ctx, cli, chatID, signalmeow.WrapDataMessage(dm)); err != nil {
-		return "", err
-	}
-	return messageID(cli.Store.ACI, ts), nil
+	return dm, nil
 }
 
 // sendContent sends to a group by its identifier, or to a person by their service id, as mautrix-signal does. A

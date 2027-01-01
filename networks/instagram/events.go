@@ -26,6 +26,10 @@ import (
 //	media   media                   a message's media is saved, or failed
 //	read    {chat, id}              read up to id on another of the person's devices
 //	reaction reaction               someone reacted to a message, or took it back
+//	edited  edited                  a message's text was changed
+//	deleted deleted                 a message was deleted for everyone
+//	seen    seen                    someone else read the person's messages
+//	typing  typing                  someone is writing, or stopped
 //
 // A chat's id is Instagram's thread id, the one its events name; a message's id is Instagram's message id.
 
@@ -69,6 +73,7 @@ type message struct {
 	Media     bool   `json:"media"`
 	Source    string `json:"source,omitempty"`
 	History   bool   `json:"history"`
+	Edited    int64  `json:"edited,omitempty"` // when its text was last changed
 	ReplyTo   string `json:"replyTo,omitempty"`
 	// What people had given it already, for a message from history.
 	Reactions []reaction `json:"reactions,omitempty"`
@@ -98,6 +103,39 @@ type read struct {
 	ID   string `json:"id"`
 }
 
+// edited gives a message's new text. By is who changed it, "me" for the person, and empty where the network itself lets
+// only its sender do that.
+type edited struct {
+	Chat      string `json:"chat"`
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	Timestamp int64  `json:"timestamp,omitempty"`
+	By        string `json:"by,omitempty"`
+}
+
+// deleted names a message deleted for everyone, and the rest of its album with it. By is as in edited.
+type deleted struct {
+	Chat string `json:"chat"`
+	ID   string `json:"id"`
+	By   string `json:"by,omitempty"`
+}
+
+// seen says how far someone else has read the person's messages: up to the newest of IDs, or up to UpToMs.
+type seen struct {
+	Chat   string   `json:"chat,omitempty"`
+	Sender string   `json:"sender"`
+	Name   string   `json:"pushName,omitempty"`
+	IDs    []string `json:"ids,omitempty"`
+	UpToMs int64    `json:"upToMs,omitempty"`
+}
+
+type typing struct {
+	Chat   string `json:"chat"`
+	Sender string `json:"sender"`
+	Name   string `json:"pushName,omitempty"`
+	On     bool   `json:"on"`
+}
+
 // handle turns instameow's events into the few the app needs. An error makes instameow retry the event, so only a
 // failure to keep the client's position returns one.
 func (b *Bridge) handle(ctx context.Context, evt slidetypes.ClientEvent) error {
@@ -122,6 +160,12 @@ func (b *Bridge) handle(ctx context.Context, evt slidetypes.ClientEvent) error {
 			b.mu.Unlock()
 			_ = b.Connect()
 		}()
+	case *slidetypes.TypingNotification:
+		if id := strconv.FormatInt(v.SenderID, 10); id != b.Account() {
+			t := typing{Chat: v.ThreadID, Sender: id, On: v.ActivityStatus != 0}
+			_ = b.db.QueryRow(`SELECT fbid, name FROM bridge_person WHERE id = ?`, id).Scan(&t.Sender, &t.Name)
+			b.emit("typing", t)
+		}
 	case *slidetypes.Delta:
 		b.onDelta(ctx, v)
 	}
@@ -160,11 +204,25 @@ func (b *Bridge) onDelta(ctx context.Context, d *slidetypes.Delta) {
 		}
 		given.Reaction = ""
 		b.onReaction(d.ThreadIGID, id, given)
+	case *slidetypes.EditMessageEvent:
+		b.emit("edited", edited{Chat: d.ThreadIGID, ID: v.MessageID, Text: v.TextBody, Timestamp: v.SlideEditHistoryEntry.TimestampMS.UnixMilli()})
+	case *slidetypes.DeleteMessageEvent:
+		b.emit("deleted", deleted{Chat: d.ThreadIGID, ID: v.MessageID})
+	case *slidetypes.ReadReceiptEvent:
+		b.onSeen(d.ThreadIGID, v.ReadReceipt)
 	case *slidetypes.MarkReadEvent:
 		// The person read the thread on another device or in Instagram.
 		if last := b.thread(d.ThreadIGID).lastMsg; last != "" {
 			b.emit("read", read{Chat: d.ThreadIGID, ID: last})
 		}
+	}
+}
+
+func (b *Bridge) onSeen(threadID string, r slidetypes.ReadReceipt) {
+	if _, self := b.client(); r.ParticipantFBID != 0 && r.ParticipantFBID != self && !r.WatermarkTimestampMS.IsZero() {
+		s := seen{Chat: threadID, Sender: strconv.FormatInt(r.ParticipantFBID, 10), UpToMs: r.WatermarkTimestampMS.UnixMilli()}
+		_ = b.db.QueryRow(`SELECT name FROM bridge_person WHERE fbid = ?`, r.ParticipantFBID).Scan(&s.Name)
+		b.emit("seen", s)
 	}
 }
 
@@ -190,8 +248,8 @@ func reactionOf(x slidetypes.Reaction, self int64) reaction {
 	return r
 }
 
-// onMessage reports one message, after the chat it's in when the bridge hasn't seen that chat yet. Edits, unsends,
-// group changes and Instagram's notices aren't in this version.
+// onMessage reports one message, after the chat it's in when the bridge hasn't seen that chat yet. Group changes and
+// Instagram's notices aren't in this version.
 func (b *Bridge) onMessage(ctx context.Context, threadID string, msg *slidetypes.Message) {
 	if threadID == "" {
 		return
@@ -272,6 +330,9 @@ func contentOf(msg *slidetypes.Message, threadID string, self int64) (message, [
 		FromMe:    msg.SenderFBID == self && self != 0,
 		Timestamp: msg.TimestampMS.UnixMilli(),
 		ReplyTo:   msg.RepliedToMessageID,
+	}
+	if n := len(msg.SlideEditHistory); n > 0 {
+		m.Edited = max(msg.SlideEditHistory[n-1].TimestampMS.UnixMilli(), 1)
 	}
 	if s := msg.Sender; s != nil && !m.FromMe {
 		m.PushName = s.UserDict.FullName
@@ -399,8 +460,16 @@ func (b *Bridge) onThread(t *slidetypes.ThreadInfo) {
 	}
 	_, _ = b.db.Exec(`INSERT INTO bridge_thread (id, long_id, key) VALUES (?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET long_id = excluded.long_id, key = excluded.key`, t.ID, t.ThreadID, t.ThreadKey)
+	for _, u := range t.Users {
+		if u != nil && u.ID != "" {
+			_, _ = b.db.Exec(`INSERT OR REPLACE INTO bridge_person (id, fbid, name) VALUES (?, ?, ?)`, u.ID, u.InteropMessagingUserFBID, nameOf(u))
+		}
+	}
 	b.noteActivity(t.ID, t.LastActivityTimestampMS.UnixMilli())
 	b.emit("chat", chatOf(t))
+	for _, r := range t.SlideReadReceipts {
+		b.onSeen(t.ID, r)
+	}
 }
 
 func chatOf(t *slidetypes.ThreadInfo) chat {
@@ -411,15 +480,19 @@ func chatOf(t *slidetypes.ThreadInfo) chat {
 	if c.Group {
 		c.Name = t.ThreadTitle
 	} else if len(t.Users) == 1 && t.Users[0] != nil {
-		c.Name, c.Handle = t.Users[0].FullName, t.Users[0].Username
-		if c.Name == "" {
-			c.Name = t.Users[0].Username
-		}
+		c.Name, c.Handle = nameOf(t.Users[0]), t.Users[0].Username
 	}
 	if t.MarkedAsUnread {
 		c.Unread = 1
 	}
 	return c
+}
+
+func nameOf(u *slidetypes.User) string {
+	if u.FullName != "" {
+		return u.FullName
+	}
+	return u.Username
 }
 
 type threadIDs struct {

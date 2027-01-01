@@ -66,6 +66,9 @@ func (n waNet) React(m standby.Message, emoji string, remove bool) error {
 	return n.b.React(m.Chat, waSender(m), m.ID, emoji)
 }
 
+func (n waNet) Edit(m standby.Message, text string) error { return n.b.Edit(m.Chat, m.ID, text) }
+func (n waNet) Delete(m standby.Message) error            { return n.b.Delete(m.Chat, m.ID) }
+
 func (n waNet) FetchMedia(m standby.Message) (string, error) {
 	path, err := n.b.FetchMedia(m.Chat, m.ID, m.Mime, m.Source())
 	if errors.Is(err, whatsapp.ErrMediaGone) {
@@ -107,6 +110,12 @@ func (n signalNet) MarkRead(m standby.Message) error { return n.b.MarkRead(m.Cha
 func (n signalNet) React(m standby.Message, emoji string, remove bool) error {
 	return n.b.React(m.Chat, m.ID, emoji, remove)
 }
+
+func (n signalNet) Edit(m standby.Message, text string) error {
+	return n.b.Edit(m.Chat, m.ID, text, m.ReplyTo)
+}
+
+func (n signalNet) Delete(m standby.Message) error { return n.b.Delete(m.Chat, m.ID) }
 
 func (n signalNet) Send(chat, text string, f *standby.File, quote *standby.Message) (string, error) {
 	replyTo := ""

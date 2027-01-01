@@ -26,7 +26,7 @@ func createTables(ctx context.Context, db *sql.DB) error {
 			PRIMARY KEY (sender, ts)
 		);
 		CREATE INDEX IF NOT EXISTS bridge_unread_chat ON bridge_unread (chat, ts);
-		CREATE TABLE IF NOT EXISTS bridge_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`)
+		CREATE TABLE IF NOT EXISTS bridge_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`+versionsTable)
 	if err != nil {
 		return fmt.Errorf("bridge tables: %w", err)
 	}

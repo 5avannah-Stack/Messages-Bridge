@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"cz.teous/messages-bridge/networks/internal/sqlite"
 )
@@ -53,23 +55,39 @@ func OpenStore(path string) (*Store, error) {
 			time_ms INTEGER NOT NULL, PRIMARY KEY (network, chat, message, who))`,
 		`CREATE TABLE IF NOT EXISTS network (
 			network TEXT PRIMARY KEY, standby INTEGER NOT NULL DEFAULT 0, last_up_ms INTEGER NOT NULL DEFAULT 0)`,
+		// An edit or a delete that came before its message, as history can bring them.
+		`CREATE TABLE IF NOT EXISTS change (
+			network TEXT NOT NULL, chat TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, time_ms INTEGER NOT NULL,
+			by TEXT NOT NULL, deleted INTEGER NOT NULL, PRIMARY KEY (network, chat, id))`,
+		// How far each of the others has read the person's messages.
+		`CREATE TABLE IF NOT EXISTS seen (
+			network TEXT NOT NULL, chat TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL, up_to_ms INTEGER NOT NULL,
+			PRIMARY KEY (network, chat, who))`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("store tables: %w", err)
 		}
 	}
-	if err := addMediaColumns(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("store columns: %w", err)
+	for _, columns := range [][]string{
+		// Protocol 2, then 3.
+		{"source TEXT NOT NULL DEFAULT ''", "mime TEXT NOT NULL DEFAULT ''", "file_name TEXT NOT NULL DEFAULT ''", "size INTEGER NOT NULL DEFAULT 0",
+			"seconds INTEGER NOT NULL DEFAULT 0", "media TEXT NOT NULL DEFAULT ''", "path TEXT NOT NULL DEFAULT ''"},
+		{"edited_ms INTEGER NOT NULL DEFAULT 0", "deleted INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := addColumns(db, columns); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store columns: %w", err)
+		}
 	}
 	return &Store{db: db}, nil
 }
 
-// addMediaColumns brings a store made before protocol 2 up to date; what it holds stays.
-func addMediaColumns(db *sql.DB) error {
+// addColumns gives a store made before them a message's columns, all or none; what it holds stays.
+func addColumns(db *sql.DB, columns []string) error {
+	first, _, _ := strings.Cut(columns[0], " ")
 	var has int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('message') WHERE name = 'source'`).Scan(&has); err != nil || has > 0 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('message') WHERE name = ?`, first).Scan(&has); err != nil || has > 0 {
 		return err
 	}
 	tx, err := db.Begin()
@@ -77,8 +95,7 @@ func addMediaColumns(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, column := range []string{"mime TEXT NOT NULL DEFAULT ''", "file_name TEXT NOT NULL DEFAULT ''", "size INTEGER NOT NULL DEFAULT 0",
-		"seconds INTEGER NOT NULL DEFAULT 0", "media TEXT NOT NULL DEFAULT ''", "path TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''"} {
+	for _, column := range columns {
 		if _, err := tx.Exec(`ALTER TABLE message ADD COLUMN ` + column); err != nil {
 			return err
 		}
@@ -111,7 +128,7 @@ func (s *Store) Chat(network, id string) (Chat, bool, error) {
 	if err != nil {
 		return Chat{}, false, err
 	}
-	chats, err := scanChats(rows)
+	chats, err := s.withSeen(scanChats(rows))
 	if err != nil || len(chats) == 0 {
 		return Chat{}, false, err
 	}
@@ -125,7 +142,208 @@ func (s *Store) Chats(network string, offset, limit int) ([]Chat, error) {
 	if err != nil {
 		return nil, err
 	}
-	return scanChats(rows)
+	return s.withSeen(scanChats(rows))
+}
+
+// withSeen adds how far the others have read the person's messages in each chat, and who has read the newest of those.
+func (s *Store) withSeen(chats []Chat, err error) ([]Chat, error) {
+	for i := range chats {
+		c := &chats[i]
+		c.SeenBy = []string{}
+		if err != nil {
+			return nil, err
+		}
+		if err = s.db.QueryRow(`SELECT COALESCE(MAX(up_to_ms), 0) FROM seen WHERE network = ? AND chat = ?`, c.Network, c.ID).Scan(&c.SeenMs); err != nil || c.SeenMs == 0 {
+			continue
+		}
+		var rows *sql.Rows
+		rows, err = s.db.Query(`SELECT COALESCE(NULLIF(name, ''), (SELECT sender_name FROM message WHERE network = seen.network AND chat = seen.chat
+				AND sender = seen.who AND sender_name != '' ORDER BY time_ms DESC LIMIT 1), '') FROM seen
+			WHERE network = ? AND chat = ? AND up_to_ms >= COALESCE((SELECT MAX(time_ms) FROM message
+				WHERE network = seen.network AND chat = seen.chat AND from_me = 1 AND time_ms <= ?), 0) ORDER BY up_to_ms, who`, c.Network, c.ID, c.SeenMs)
+		if err != nil {
+			continue
+		}
+		for err == nil && rows.Next() {
+			var name string
+			if err = rows.Scan(&name); err == nil && name != "" {
+				c.SeenBy = append(c.SeenBy, name)
+			}
+		}
+		rows.Close()
+	}
+	return chats, err
+}
+
+// Seen records that who has read the person's messages up to the newest of ids, in whichever chats those are, or up to
+// upToMs in chat. It returns the chats where that is news.
+func (s *Store) Seen(network, chat, who, name string, ids []string, upToMs int64) ([]string, error) {
+	upTo := map[string]int64{}
+	if upToMs > 0 {
+		upTo[chat] = upToMs
+	}
+	for _, id := range ids {
+		rows, err := s.db.Query(`SELECT chat, time_ms FROM message WHERE network = ? AND id = ? AND from_me = 1 AND (? = '' OR chat = ?)`, network, id, chat, chat)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var in string
+			var at int64
+			if err := rows.Scan(&in, &at); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			upTo[in] = max(upTo[in], at)
+		}
+		rows.Close()
+	}
+	var changed []string
+	for in, at := range upTo {
+		res, err := s.db.Exec(`INSERT INTO seen (network, chat, who, name, up_to_ms) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (network, chat, who) DO UPDATE SET up_to_ms = excluded.up_to_ms, name = excluded.name WHERE excluded.up_to_ms > up_to_ms`,
+			network, in, who, name, at)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = append(changed, in)
+		}
+	}
+	slices.Sort(changed)
+	return changed, nil
+}
+
+// change is an edit of a message, or its delete for everyone. by is who made it: "me" for the person, and empty when the
+// network has made sure of it.
+type change struct {
+	chat, id, text, by string
+	atMs               int64
+	deleted            bool
+}
+
+// fits says whether the one who made c may change m. WhatsApp leaves that to the receiver: only a message's sender edits
+// it, and only they or a group's admin, whom WhatsApp checks, delete it.
+func (c change) fits(m Message, group bool) bool {
+	switch {
+	case c.by == "":
+		return true
+	case c.by == "me":
+		return m.FromMe
+	case c.deleted && group:
+		return true
+	case m.FromMe:
+		return false
+	}
+	// The same person can be named by number in one message and by WhatsApp's own id in the next.
+	user, server, _ := strings.Cut(c.by, "@")
+	was, on, _ := strings.Cut(m.Sender, "@")
+	was, _, _ = strings.Cut(was, ":")
+	return server != on || user == was
+}
+
+// with is m after c.
+func (c change) with(m Message) Message {
+	if !c.deleted {
+		m.Text, m.Edited = c.text, c.atMs
+		return m
+	}
+	return Message{Network: m.Network, Chat: m.Chat, ID: m.ID, Sender: m.Sender, SenderName: m.SenderName, SenderPhone: m.SenderPhone,
+		FromMe: m.FromMe, Timestamp: m.Timestamp, Kind: "text", History: m.History, LocalID: m.LocalID, Deleted: true}
+}
+
+// Change applies c to its message, and a delete to the rest of its album, or keeps it until the message comes. It returns
+// the messages it changed and the files that are left without one.
+func (s *Store) Change(network string, c change) (ids, files []string, err error) {
+	rows, err := s.db.Query(`SELECT `+messageColumns+` FROM message WHERE network = ? AND chat = ? AND (id = ? OR (? AND substr(id, 1, length(?) + 1) = ? || '|'))`,
+		network, c.chat, c.id, c.deleted, c.id, c.id)
+	if err != nil {
+		return nil, nil, err
+	}
+	msgs, err := scanMessages(rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(msgs) == 0 {
+		_, err := s.db.Exec(`INSERT INTO change (network, chat, id, text, time_ms, by, deleted) VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (network, chat, id) DO UPDATE SET text = excluded.text, time_ms = excluded.time_ms, by = excluded.by, deleted = excluded.deleted
+			WHERE deleted = 0 AND (excluded.deleted = 1 OR excluded.time_ms >= time_ms)`, network, c.chat, c.id, c.text, c.atMs, c.by, c.deleted)
+		return nil, nil, err
+	}
+	group, err := s.isGroup(s.db, network, c.chat)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	for _, m := range msgs {
+		if m.Deleted || !c.fits(m, group) || (!c.deleted && (m.Edited >= c.atMs || m.Text == c.text)) {
+			continue
+		}
+		now := c.with(m)
+		if _, err := tx.Exec(`UPDATE message SET text = ?, edited_ms = ?, deleted = ?, kind = ?, reply_to = ?, mime = ?, file_name = ?, size = ?, seconds = ?, media = ?,
+			path = ?, source = ? WHERE network = ? AND chat = ? AND id = ?`, now.Text, now.Edited, now.Deleted, now.Kind, now.ReplyTo, now.Mime, now.FileName, now.Size,
+			now.Seconds, now.Media, now.path, now.source, network, c.chat, m.ID); err != nil {
+			return nil, nil, err
+		}
+		if now.Deleted {
+			if _, err := tx.Exec(`DELETE FROM reaction WHERE network = ? AND chat = ? AND message = ?`, network, c.chat, m.ID); err != nil {
+				return nil, nil, err
+			}
+			if m.path != "" {
+				files = append(files, m.path)
+			}
+		}
+		if _, err := tx.Exec(`UPDATE chat SET preview = ? WHERE network = ? AND id = ? AND preview_ms = ?`, previewOf(now), network, c.chat, m.Timestamp); err != nil {
+			return nil, nil, err
+		}
+		ids = append(ids, m.ID)
+	}
+	return ids, files, tx.Commit()
+}
+
+// waiting is m after the change that came before it, if any.
+func (s *Store) waiting(tx *sql.Tx, m Message) (Message, error) {
+	var c change
+	err := tx.QueryRow(`SELECT text, by, time_ms, deleted FROM change WHERE network = ? AND chat = ? AND (id = ? OR (deleted = 1 AND substr(?, 1, length(id) + 1) = id || '|'))
+		ORDER BY deleted DESC LIMIT 1`, m.Network, m.Chat, m.ID, m.ID).Scan(&c.text, &c.by, &c.atMs, &c.deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, nil
+	}
+	if err != nil {
+		return m, err
+	}
+	group, err := s.isGroup(tx, m.Network, m.Chat)
+	if err != nil || !c.fits(m, group) {
+		return m, err
+	}
+	return c.with(m), nil
+}
+
+func (s *Store) isGroup(db interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, network, chat string) (bool, error) {
+	var group bool
+	err := db.QueryRow(`SELECT grp FROM chat WHERE network = ? AND id = ?`, network, chat).Scan(&group)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return group, err
+}
+
+// previewOf is what the list of chats says of its newest message: its words, or its kind, such as "image", which the
+// client labels.
+func previewOf(m Message) string {
+	switch {
+	case m.Deleted:
+		return "deleted"
+	case m.Text != "":
+		return m.Text
+	}
+	return m.Kind
 }
 
 func scanChats(rows *sql.Rows) ([]Chat, error) {
@@ -151,18 +369,21 @@ func (s *Store) PutMessage(m Message) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
+	if m, err = s.waiting(tx, m); err != nil {
+		return false, err
+	}
 	res, err := tx.Exec(`INSERT OR IGNORE INTO message (network, chat, id, sender, sender_name, sender_phone, from_me,
-		time_ms, kind, text, reply_to, history, local_id, mime, file_name, size, seconds, media, path, source)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		time_ms, kind, text, reply_to, history, local_id, mime, file_name, size, seconds, media, path, source, edited_ms, deleted)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Network, m.Chat, m.ID, m.Sender, m.SenderName, m.SenderPhone, m.FromMe, m.Timestamp, m.Kind, m.Text,
-		m.ReplyTo, m.History, m.LocalID, m.Mime, m.FileName, m.Size, m.Seconds, m.Media, m.path, m.source)
+		m.ReplyTo, m.History, m.LocalID, m.Mime, m.FileName, m.Size, m.Seconds, m.Media, m.path, m.source, m.Edited, m.Deleted)
 	if err != nil {
 		return false, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		if m.source != "" {
 			if _, err := tx.Exec(`UPDATE message SET source = ?, mime = ?, media = CASE WHEN path = '' THEN ? ELSE media END
-				WHERE network = ? AND chat = ? AND id = ? AND source = ''`, m.source, m.Mime, MediaAway, m.Network, m.Chat, m.ID); err != nil {
+				WHERE network = ? AND chat = ? AND id = ? AND source = '' AND deleted = 0`, m.source, m.Mime, MediaAway, m.Network, m.Chat, m.ID); err != nil {
 				return false, err
 			}
 		}
@@ -172,11 +393,6 @@ func (s *Store) PutMessage(m Message) (bool, error) {
 	if !m.FromMe && !m.History {
 		unread = 1
 	}
-	// A message without text shows its kind, such as "image"; the client labels it.
-	preview := m.Text
-	if preview == "" {
-		preview = m.Kind
-	}
 	// SQLite evaluates every SET against the row as it was, so the order of the assignments doesn't matter.
 	if _, err := tx.Exec(`INSERT INTO chat (network, id, last_ms, unread, preview, preview_from_me, preview_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -185,14 +401,14 @@ func (s *Store) PutMessage(m Message) (bool, error) {
 			preview = CASE WHEN excluded.preview_ms >= preview_ms THEN excluded.preview ELSE preview END,
 			preview_from_me = CASE WHEN excluded.preview_ms >= preview_ms THEN excluded.preview_from_me ELSE preview_from_me END,
 			preview_ms = MAX(preview_ms, excluded.preview_ms)`,
-		m.Network, m.Chat, m.Timestamp, unread, preview, m.FromMe, m.Timestamp); err != nil {
+		m.Network, m.Chat, m.Timestamp, unread, previewOf(m), m.FromMe, m.Timestamp); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
 }
 
 const messageColumns = `network, chat, id, sender, sender_name, sender_phone, from_me, time_ms, kind, text, reply_to,
-	history, local_id, mime, file_name, size, seconds, media, path, source`
+	history, local_id, mime, file_name, size, seconds, media, path, source, edited_ms, deleted`
 
 func (s *Store) Message(network, chat, id string) (Message, bool, error) {
 	rows, err := s.db.Query(`SELECT `+messageColumns+` FROM message WHERE network = ? AND chat = ? AND id = ?`,
@@ -239,7 +455,7 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 		var m Message
 		if err := rows.Scan(&m.Network, &m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.SenderPhone, &m.FromMe,
 			&m.Timestamp, &m.Kind, &m.Text, &m.ReplyTo, &m.History, &m.LocalID, &m.Mime, &m.FileName, &m.Size, &m.Seconds,
-			&m.Media, &m.path, &m.source); err != nil {
+			&m.Media, &m.path, &m.source, &m.Edited, &m.Deleted); err != nil {
 			return nil, err
 		}
 		msgs = append(msgs, m)
@@ -380,7 +596,7 @@ func (s *Store) Wipe(network string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"chat", "message", "reaction", "send", "network"} {
+	for _, table := range []string{"chat", "message", "reaction", "send", "network", "change", "seen"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE network = ?`, network); err != nil {
 			return err
 		}

@@ -13,8 +13,8 @@ import (
 
 // Version is the helper's version; Protocol the line protocol's (docs/DESKTOP.md).
 const (
-	Version  = "0.3.0"
-	Protocol = 2
+	Version  = "0.4.0"
+	Protocol = 3
 )
 
 // Account states, as docs/DESKTOP.md names them.
@@ -62,9 +62,13 @@ type Chat struct {
 	LastMs   int64  `json:"lastMs"`
 	Unread   int    `json:"unread"`
 	EndToEnd bool   `json:"endToEnd"`
-	// Preview is the newest message's text, or its kind when it has none; "" before any message.
+	// Preview is the newest message's text, its kind when it has none, or "deleted"; "" before any message.
 	Preview       string `json:"preview"`
 	PreviewFromMe bool   `json:"previewFromMe"`
+	// SeenMs is how far someone else has read the person's messages, 0 while nobody has; SeenBy names who has read the
+	// newest of those.
+	SeenMs int64    `json:"seenMs"`
+	SeenBy []string `json:"seenBy"`
 }
 
 type Message struct {
@@ -88,6 +92,9 @@ type Message struct {
 	// Media is one of the Media states below.
 	Media     string     `json:"media"`
 	Reactions []Reaction `json:"reactions"`
+	// Edited is when its text was last changed, 0 for never. Of a Deleted one only who sent it and when is left.
+	Edited  int64 `json:"edited"`
+	Deleted bool  `json:"deleted"`
 
 	// Where its media is, and what the network takes to fetch it; neither leaves the helper.
 	path, source string
@@ -135,6 +142,16 @@ type SendResult struct {
 	ID      string `json:"id"`
 	OK      bool   `json:"ok"`
 	Error   string `json:"error"`
+}
+
+// Typing says that someone is writing, or stopped. Nobody is told when they just leave, so it ends by itself after a
+// while too.
+type Typing struct {
+	Network    string `json:"network"`
+	Chat       string `json:"chat"`
+	Sender     string `json:"sender"`
+	SenderName string `json:"senderName"`
+	Typing     bool   `json:"typing"`
 }
 
 type ReadEvent struct {
@@ -195,6 +212,10 @@ type Network interface {
 	Send(chat, text string, file *File, quote *Message) (string, error)
 	// React gives m the person's reaction, or takes back the one they gave, which emoji names.
 	React(m Message, emoji string, remove bool) error
+	// Edit changes the text of m, one of the person's own, and Delete deletes it for everyone. Both report what they did
+	// as an event, as they do for anyone else's.
+	Edit(m Message, text string) error
+	Delete(m Message) error
 	// FetchMedia fetches the media of a message that came without it, by its source, and returns the saved file; ErrGone
 	// when it's lost. It blocks while it does.
 	FetchMedia(m Message) (string, error)

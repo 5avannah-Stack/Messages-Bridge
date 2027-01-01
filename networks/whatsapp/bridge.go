@@ -293,6 +293,32 @@ func (b *Bridge) React(chat, sender, messageID, emoji string) error {
 	return err
 }
 
+// Edit changes the text of one of the person's text messages.
+func (b *Bridge) Edit(chat, messageID, text string) error {
+	jid, err := parseChat(chat)
+	if err != nil {
+		return err
+	}
+	if _, err = b.send(chat, b.cli.BuildEdit(jid, messageID, &waE2E.Message{Conversation: proto.String(text)}), nil); err != nil {
+		return err
+	}
+	b.emit("edited", edited{Chat: jid.String(), ID: messageID, Text: text, Timestamp: time.Now().UnixMilli()})
+	return nil
+}
+
+// Delete deletes one of the person's messages for everyone.
+func (b *Bridge) Delete(chat, messageID string) error {
+	jid, err := parseChat(chat)
+	if err != nil {
+		return err
+	}
+	if _, err = b.send(chat, b.cli.BuildRevoke(jid, types.EmptyJID, messageID), nil); err != nil {
+		return err
+	}
+	b.emit("deleted", deleted{Chat: jid.String(), ID: messageID})
+	return nil
+}
+
 // SendMedia uploads the file at path and sends it. kind is "image", "video", "audio", "voice" or "file"; caption may
 // be empty and quote nil. It returns the message ID.
 func (b *Bridge) SendMedia(chat, path, kind, mime, caption, fileName string, seconds int64, quote *Quote) (string, error) {

@@ -125,6 +125,22 @@ func (f *fakeNet) React(m Message, emoji string, remove bool) error {
 	return nil
 }
 
+func (f *fakeNet) Edit(m Message, text string) error {
+	if f.reactErr != nil {
+		return f.reactErr
+	}
+	f.event("edited", map[string]any{"chat": m.Chat, "id": m.ID, "text": text, "timestamp": m.Timestamp + 500})
+	return nil
+}
+
+func (f *fakeNet) Delete(m Message) error {
+	if f.reactErr != nil {
+		return f.reactErr
+	}
+	f.event("deleted", map[string]any{"chat": m.Chat, "id": m.ID})
+	return nil
+}
+
 func (f *fakeNet) FetchMedia(m Message) (string, error) {
 	f.fetched = append(f.fetched, m.Source())
 	return f.media, f.fetchErr

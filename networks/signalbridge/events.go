@@ -29,10 +29,15 @@ import (
 //	media   media                   a message's media is saved, or failed
 //	read    {chat, id}              read up to id on another of the person's devices
 //	reaction reaction               someone reacted to a message, or took it back
+//	edited  edited                  a message's text was changed
+//	deleted deleted                 a message was deleted for everyone
+//	seen    seen                    someone else read the person's messages
+//	typing  typing                  someone is writing, or stopped
 //
 // A person's chat id is their ACI (a UUID), a group's its 44-character base64 identifier. A message id is
 // "<sender ACI>|<sent timestamp>", Signal's own way to name a message, with "|<n>" for the second and later
-// attachments of one Signal message, which arrive as messages of their own.
+// attachments of one Signal message, which arrive as messages of their own. Signal gives an edited message a new
+// timestamp and names it by that from then on; here it keeps the id it came with (versions.go).
 
 type state struct {
 	State  string `json:"state"`
@@ -111,6 +116,39 @@ type read struct {
 	ID   string `json:"id"`
 }
 
+// edited gives a message's new text. By is who changed it, "me" for the person, and empty where the network itself lets
+// only its sender do that.
+type edited struct {
+	Chat      string `json:"chat"`
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	Timestamp int64  `json:"timestamp,omitempty"`
+	By        string `json:"by,omitempty"`
+}
+
+// deleted names a message deleted for everyone, and the rest of its album with it. By is as in edited.
+type deleted struct {
+	Chat string `json:"chat"`
+	ID   string `json:"id"`
+	By   string `json:"by,omitempty"`
+}
+
+// seen says how far someone else has read the person's messages: up to the newest of IDs, or up to UpToMs.
+type seen struct {
+	Chat   string   `json:"chat,omitempty"`
+	Sender string   `json:"sender"`
+	Name   string   `json:"pushName,omitempty"`
+	IDs    []string `json:"ids,omitempty"`
+	UpToMs int64    `json:"upToMs,omitempty"`
+}
+
+type typing struct {
+	Chat   string `json:"chat"`
+	Sender string `json:"sender"`
+	Name   string `json:"pushName,omitempty"`
+	On     bool   `json:"on"`
+}
+
 // longText is how Signal carries a body over 2 KiB: the start inline, the whole text as an attachment.
 const longText = "text/x-signal-plain"
 
@@ -140,9 +178,18 @@ func (b *Bridge) handle(evt events.SignalEvent) bool {
 	}
 	switch v := evt.(type) {
 	case *events.ChatEvent:
-		if dm, ok := v.Event.(*signalpb.DataMessage); ok {
-			b.onMessage(cli, v.Info, dm)
+		switch evt := v.Event.(type) {
+		case *signalpb.DataMessage:
+			b.onMessage(cli, v.Info, evt)
+		case *signalpb.EditMessage:
+			b.onEdit(v.Info, evt)
+		case *signalpb.TypingMessage:
+			if v.Info.Sender != cli.Store.ACI {
+				b.emit("typing", typing{Chat: v.Info.ChatID, Sender: v.Info.Sender.String(), Name: senderName(cli, v.Info.Sender), On: evt.GetAction() == signalpb.TypingMessage_STARTED})
+			}
 		}
+	case *events.Receipt:
+		b.onReceipt(cli, v)
 	case *events.ReadSelf:
 		b.readElsewhere(v.Messages)
 	case *events.LoggedOut:
@@ -151,8 +198,46 @@ func (b *Bridge) handle(evt events.SignalEvent) bool {
 	return true
 }
 
-// onMessage reports one Signal message or reaction. Edits, deletes, calls and group changes aren't in this version;
-// a group change still refreshes the group's name.
+// onEdit reports a message's new text. Only its sender can change it, which naming it by them makes sure of.
+func (b *Bridge) onEdit(info events.MessageInfo, e *signalpb.EditMessage) {
+	dm := e.GetDataMessage()
+	id := b.original(messageID(info.Sender, e.GetTargetSentTimestamp()))
+	b.noteVersion(messageID(info.Sender, dm.GetTimestamp()), id)
+	text := dm.GetBody()
+	for _, a := range dm.GetAttachments() {
+		if a.GetContentType() == longText {
+			if data, err := fetch(a); err == nil {
+				text = string(data)
+			}
+		}
+	}
+	if text != "" {
+		b.emit("edited", edited{Chat: info.ChatID, ID: id, Text: text, Timestamp: int64(dm.GetTimestamp())})
+	}
+}
+
+// onReceipt reports who has read the person's messages. A receipt names them by their time alone, not by their chat.
+func (b *Bridge) onReceipt(cli *signalmeow.Client, r *events.Receipt) {
+	if r.Content.GetType() != signalpb.ReceiptMessage_READ || r.Sender == cli.Store.ACI {
+		return
+	}
+	s := seen{Sender: r.Sender.String(), Name: senderName(cli, r.Sender)}
+	for _, ts := range r.Content.GetTimestamp() {
+		s.IDs = append(s.IDs, b.original(messageID(cli.Store.ACI, ts)))
+	}
+	b.emit("seen", s)
+}
+
+func senderName(cli *signalmeow.Client, aci uuid.UUID) string {
+	r, err := contact(context.Background(), cli, aci)
+	if err != nil || r == nil {
+		return ""
+	}
+	return nameOf(r)
+}
+
+// onMessage reports one Signal message, reaction or delete. Calls and group changes aren't in this version; a group
+// change still refreshes the group's name.
 func (b *Bridge) onMessage(cli *signalmeow.Client, info events.MessageInfo, dm *signalpb.DataMessage) {
 	ctx := context.Background()
 	fromMe := info.Sender == cli.Store.ACI
@@ -160,13 +245,16 @@ func (b *Bridge) onMessage(cli *signalmeow.Client, info events.MessageInfo, dm *
 	group := dm.GetGroupV2() != nil
 	if dm.Reaction != nil {
 		if r, ok := reactionOf(info.Sender, info.ChatID, dm); ok {
+			r.ID = b.original(r.ID)
 			if r.FromMe = fromMe; !fromMe {
-				if c, err := contact(ctx, cli, info.Sender); err == nil && c != nil {
-					r.PushName = nameOf(c)
-				}
+				r.PushName = senderName(cli, info.Sender)
 			}
 			b.emit("reaction", r)
 		}
+		return
+	}
+	if dm.Delete != nil {
+		b.emit("deleted", deleted{Chat: info.ChatID, ID: b.original(messageID(info.Sender, dm.GetDelete().GetTargetSentTimestamp()))})
 		return
 	}
 	msgs := describe(info.Sender, info.ChatID, dm)
@@ -177,15 +265,18 @@ func (b *Bridge) onMessage(cli *signalmeow.Client, info events.MessageInfo, dm *
 		return
 	}
 	b.emit("chat", b.chatOf(ctx, cli, info.ChatID, group, int64(ts)))
-	senderName, senderPhone := "", ""
+	name, senderPhone := "", ""
 	if !fromMe {
 		if r, err := contact(ctx, cli, info.Sender); err == nil && r != nil {
-			senderName, senderPhone = nameOf(r), digits(r.E164)
+			name, senderPhone = nameOf(r), digits(r.E164)
 		}
 		b.addUnread(ctx, info.ChatID, info.Sender, ts, msgs[len(msgs)-1].ID)
 	}
 	for i, m := range msgs {
-		m.FromMe, m.PushName, m.SenderPhone = fromMe, senderName, senderPhone
+		m.FromMe, m.PushName, m.SenderPhone = fromMe, name, senderPhone
+		if m.ReplyTo != "" {
+			m.ReplyTo = b.original(m.ReplyTo)
+		}
 		att := attachmentOf(dm, i)
 		if att != nil && att.GetContentType() == longText {
 			if data, err := fetch(att); err == nil {
