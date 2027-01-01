@@ -25,7 +25,7 @@ through it (`CONTRACT.md`). The bridge's one page says in a sentence whether the
 
 One sentence that is always true, such as "WhatsApp, Signal and Instagram reach Messages at once", with one button at the
 foot and the source code beside it (`ui/`). `answer()` works it out from the hub's accounts and standby networks, what Messages said of the person's own server, whether
-Messages is installed and T's, the notification access and the phone's internet; nothing else decides what the page says.
+Messages is installed and the real one, the notification access and the phone's internet; nothing else decides what the page says.
 
 - **"At once"** is said only of a network that is logged in and in no trouble, with Messages here and the access on. Without
   the access it's "only every half hour". Networks on standby, without a connection, failing or logged out by the network
@@ -35,7 +35,7 @@ Messages is installed and T's, the notification access and the phone's internet;
 - **A network on the person's own server** (`Hub.server`, from Messages) is never said to be missing: it arrives through the
   server, and the page says that connecting it here too keeps it coming when the server is down. While the server doesn't
   deliver it, the page says that, and that this phone can.
-- **One step at a time,** by what blocks first: Messages itself (from TStore, also when the copy here isn't T's), a login the
+- **One step at a time,** by what blocks first: Messages itself (from TStore, also when the copy here isn't the real one), a login the
   network ended, a network the server doesn't deliver, the notification access. Only for these is the button white. After them
   come the steps that only make a backup, with a dark button: a network that is only on the server, then the access for those on
   standby. Signal is the last to be offered, since its code has to be scanned from another screen.

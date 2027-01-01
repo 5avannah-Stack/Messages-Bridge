@@ -11,7 +11,7 @@ differs only in its flows, its capabilities and the ids it uses.
 
 ## Binding and trust
 
-Both apps are T's, signed with different keys, so neither can rely on a plain `signature` permission.
+Both apps have one maker and are signed with different keys, so neither can rely on a plain `signature` permission.
 
 | | API 31 and up | API 29 and 30 |
 |---|---|---|
@@ -92,7 +92,7 @@ TYPE_COMPLETE, or TYPE_FAILED with Instagram's reason, such as a check to pass i
 ### Sending
 
 `send` copies the media out of the `ParcelFileDescriptor` before it returns, so Messages can close its end. Messages
-shows the message as sending at once (`teodor-taste`, Sending feels instant), then marks it sent or failed when the
+shows the message as sending at once, then marks it sent or failed when the
 `TYPE_SEND` event with its `localId` arrives. The sent message also comes back as a `TYPE_MESSAGE` event carrying that
 `localId`. A send interrupted by the bridge being killed ends as `FAILED` when the bridge next starts.
 

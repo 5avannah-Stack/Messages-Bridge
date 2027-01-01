@@ -17,7 +17,7 @@ android {
 
     defaultConfig {
         applicationId = "cz.teous.messages.bridge"
-        // 29 is the default for T's apps (`phone-apps`). Newer APIs sit behind `Build.VERSION.SDK_INT` checks.
+        // 29 is the lowest Android these apps support. Newer APIs sit behind `Build.VERSION.SDK_INT` checks.
         minSdk = 29
         targetSdk = 36
         versionCode = 7
@@ -40,7 +40,7 @@ android {
             if (signingFile.exists()) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
-            // T's phones and everyone's in TStore are arm64; the network libraries are native and large per ABI.
+            // The phones in use are arm64; the network libraries are native and large per ABI.
             ndk { abiFilters += "arm64-v8a" }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
