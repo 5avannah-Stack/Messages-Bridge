@@ -22,7 +22,7 @@
 - Next's phone look, as Messages. Next is a private kit without an open licence, so it isn't in this repo: the page draws the
   few pieces it needs itself (`ui/Look.kt`: the movement, sizes, colours and the light on a surface's edge), under the
   AGPL like the rest of the app.
-- WhatsApp's store uses modernc's pure-Go SQLite, which builds and tests the same everywhere; mattn's cgo SQLite is smaller (about 0.9 MB) and stays a build tag (`cgosqlite`) until its tests run on the PC.
+- **Every store uses SQLite's own C code** (mattn/go-sqlite3), on phones and computers, so the tests run what people have. It's smaller than a Go translation of SQLite (about 2.4 MB a phone ABI), and that one is killed by Android's filter of system calls on x86_64 when the networks run as a program of their own. Stores the Go translation wrote open as they are.
 - Media from history is fetched when it's opened, on every network; only live media downloads by itself. A linked device
   gets up to thousands of old messages at once, and fetching all their files would take the person's data and, on
   Instagram, look like a scraper. The networks' pointers to the files are kept with the messages instead (`later.go`).
