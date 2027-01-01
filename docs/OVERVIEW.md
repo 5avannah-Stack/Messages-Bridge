@@ -120,7 +120,7 @@ every Go network).
   audio, voice notes and files up to 100 MB. WhatsApp doesn't echo what this device
   sends, so the connector adds the sent message to history itself.
 - **Read:** read receipts go out for others' messages; reads on the person's other devices clear the chat here.
-- **Store:** whatsmeow's keys and sessions in `wa.db` (pure-Go SQLite, modernc), in the network's folder, with the
+- **Store:** whatsmeow's keys and sessions in `wa.db` (SQLite), in the network's folder, with the
   bridge's `bridge_history`: each chat's oldest message, message count and pending requests.
 
 ## Signal
@@ -205,7 +205,7 @@ devices that ConTacts desktop starts beside itself and speaks to over standard i
 line (`DESKTOP.md`). Instagram stays on the phone. It is the same Go networks with a thin Go port of the hub around
 them (`networks/standby`):
 
-- **Store:** `standby.db` (modernc's SQLite) holds every network's chats, messages and sends and each network's
+- **Store:** `standby.db` (SQLite) holds every network's chats, messages and sends and each network's
   standby flag and last connection, filled from the networks' events the way `Hub` and `NetworkStore` fill
   `bridge.db`. Each network keeps its keys in its own subfolder (`whatsapp/`, `signal/`), and a logout wipes the
   subfolder and the network's rows.
@@ -233,9 +233,9 @@ The app is AGPL-3.0-only; `android/contract` is MIT so Messages can copy it. Eve
 | go.mau.fi/libsignal | GPL-3.0 |
 | go.mau.fi/mautrix-signal, go.mau.fi/mautrix-meta | AGPL-3.0 |
 | maunium.net/go/mautrix, go.mau.fi/zeroconfig | MPL-2.0 (mautrix-meta's Instagram client imports a few of mautrix-go's types) |
-| github.com/beeper/argo-go, beeper/req (a fork of imroc/req), andybalholm/brotli, dustin/go-humanize, elliotchance/orderedmap, icholy/digest, mattn/go-colorable, mattn/go-isatty, quic-go/quic-go, quic-go/qpack, rs/xid, rs/zerolog, tidwall/gjson, tidwall/match, tidwall/pretty, tidwall/sjson, vektah/gqlparser, yuin/goldmark, gopkg.in/natefinch/lumberjack.v2, gopkg.in/yaml.v3 | MIT |
+| github.com/beeper/argo-go, beeper/req (a fork of imroc/req), andybalholm/brotli, elliotchance/orderedmap, icholy/digest, mattn/go-colorable, mattn/go-isatty, mattn/go-sqlite3 (SQLite itself is in the public domain), quic-go/quic-go, quic-go/qpack, rs/xid, rs/zerolog, tidwall/gjson, tidwall/match, tidwall/pretty, tidwall/sjson, vektah/gqlparser, yuin/goldmark, gopkg.in/natefinch/lumberjack.v2, gopkg.in/yaml.v3 | MIT |
 | github.com/coder/websocket | ISC |
-| github.com/google/uuid, google/go-querystring, beeper/poly1305, klauspost/compress, refraction-networking/utls, remyoudompheng/bigfft, filippo.io/edwards25519, golang.org/x/*, google.golang.org/protobuf, modernc.org/* | BSD-3 |
+| github.com/google/uuid, google/go-querystring, beeper/poly1305, klauspost/compress, refraction-networking/utls, filippo.io/edwards25519, golang.org/x/*, google.golang.org/protobuf | BSD-3 |
 | github.com/petermattis/goid, apache/thrift, google/flatbuffers, coreos/go-systemd, google.golang.org/grpc, google.golang.org/genproto | Apache-2.0 |
 
 libsignal (`signalapp/libsignal`, AGPL-3.0) is linked as a static library, with its Rust crates and BoringSSL; their
