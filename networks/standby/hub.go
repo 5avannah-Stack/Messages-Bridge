@@ -278,8 +278,14 @@ func (h *Hub) StartLogin(network string, how Login) (LoginStep, error) {
 		return LoginStep{}, errorf(CodeInternal, "%v", err)
 	}
 	step.Network = network
-	if step.Type == LoginComplete {
+	switch step.Type {
+	case LoginComplete:
 		h.loginEnded(s, gen, step)
+	case LoginCookies:
+		// Nothing is under way until the cookies come.
+		h.mu.Lock()
+		s.login = false
+		h.mu.Unlock()
 	}
 	return step, nil
 }
@@ -292,6 +298,12 @@ func link(n Network, how Login) (LoginStep, error) {
 			return LoginStep{}, errorf(CodeUnsupported, "no login with cookies")
 		}
 		return LoginStep{Type: LoginComplete}, c.LoginCookies(how.Cookies)
+	case how == (Login{}):
+		// One that links with its own page's session says which that is.
+		if c, ok := n.(CookieLinker); ok {
+			page := c.LoginPage()
+			return LoginStep{Type: LoginCookies, Page: &page}, nil
+		}
 	case how.Phone != "":
 		c, ok := n.(CodeLinker)
 		if !ok {
@@ -906,7 +918,7 @@ func (h *Hub) putMessage(s *slot, m Message) {
 	}
 	if !isNew {
 		if given {
-			h.emitChanged(s, m.Chat, m.ID)
+			h.emitChanged(s, m.Chat, m.ID, ChangedReactions)
 		}
 		return
 	}
@@ -920,13 +932,14 @@ func (h *Hub) putMessage(s *slot, m Message) {
 	}
 }
 
-// emitChanged pushes a message again after something about it changed: its reactions or its media.
-func (h *Hub) emitChanged(s *slot, chat, id string) {
+// emitChanged pushes a message again after changed, one of the values beside Message, did.
+func (h *Hub) emitChanged(s *slot, chat, id, changed string) {
 	m, ok, err := h.store.Message(s.id, chat, id)
 	if err != nil {
 		log.Printf("%s: store failed (%T)", s.id, err)
 	}
 	if ok {
+		m.Changed = changed
 		h.emit("messageChanged", m)
 	}
 }
@@ -937,7 +950,7 @@ func (h *Hub) putReaction(s *slot, chat, id string, r Reaction) {
 		log.Printf("%s: store failed (%T)", s.id, err)
 	}
 	if changed {
-		h.emitChanged(s, chat, id)
+		h.emitChanged(s, chat, id, ChangedReactions)
 	}
 }
 
@@ -952,8 +965,12 @@ func (h *Hub) change(s *slot, c change) {
 			log.Printf("%s: a deleted message's file stayed (%T)", s.id, err)
 		}
 	}
+	what := ChangedText
+	if c.deleted {
+		what = ChangedDeleted
+	}
 	for _, id := range ids {
-		h.emitChanged(s, c.chat, id)
+		h.emitChanged(s, c.chat, id, what)
 	}
 	if len(ids) > 0 {
 		h.emitChat(s.id, c.chat)
@@ -965,7 +982,7 @@ func (h *Hub) setMedia(s *slot, chat, id, media, path string) {
 		log.Printf("%s: store failed (%T)", s.id, err)
 		return
 	}
-	h.emitChanged(s, chat, id)
+	h.emitChanged(s, chat, id, ChangedMedia)
 }
 
 // keyed is a lock for each key, for as long as someone holds or waits for it.

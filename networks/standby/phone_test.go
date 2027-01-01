@@ -81,6 +81,9 @@ func TestEventsWaitUntilTheyAreConfirmed(t *testing.T) {
 	n.event("message", map[string]any{"id": "M2", "chat": testChat, "sender": testChat, "timestamp": 2000, "kind": "text", "text": "second"})
 	n.event("typing", map[string]any{"chat": testChat, "sender": testChat, "on": true})
 	n.event("edited", map[string]any{"chat": testChat, "id": "M2", "text": "second, changed", "timestamp": 3000})
+	if edited := e.rec.events[len(e.rec.events)-2].Data.(Message); edited.Changed != ChangedText {
+		t.Fatalf("edited = %+v", edited)
+	}
 	if typing := e.rec.events[len(e.rec.events)-3]; typing.Name != "typing" || typing.Seq != 0 {
 		t.Fatalf("typing = %+v", typing)
 	}
@@ -98,6 +101,9 @@ func TestEventsWaitUntilTheyAreConfirmed(t *testing.T) {
 			t.Fatalf("seq %d after %d", one.Seq, last)
 		}
 		last = one.Seq
+		if m, ok := one.Data.(Message); ok && (m.Changed == ChangedText) != (one.Event == "messageChanged") {
+			t.Fatalf("%s says %q changed", one.Event, m.Changed)
+		}
 		if m, ok := one.Data.(Message); ok && one.Event == "message" {
 			texts = append(texts, m.Text)
 		}
@@ -139,6 +145,12 @@ func TestLoginWithoutAQRCode(t *testing.T) {
 	}
 	must(t, e.hub.CancelLogin("whatsapp"))
 
+	e = &env{t: t, dir: t.TempDir(), clock: e.clock, rec: &recorder{}, phone: true, page: true}
+	e.open()
+	step, err = e.hub.StartLogin("whatsapp", Login{})
+	if err != nil || step.Type != LoginCookies || step.Page.URL != "https://example.invalid/login" {
+		t.Fatalf("the page: %+v, %v", step, err)
+	}
 	if _, err := e.hub.StartLogin("whatsapp", Login{Cookies: `{"session":"wrong"}`}); code(err) != CodeInternal {
 		t.Fatalf("a refused session: %v", err)
 	}

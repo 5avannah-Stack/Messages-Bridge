@@ -41,30 +41,31 @@ func (h *Hub) emit(event string, data any) {
 	h.log.Lock()
 	defer h.log.Unlock()
 	var seq int64
-	if network, chat, id, kept := reference(data); kept {
+	if r, kept := reference(data); kept {
+		r.event = event
 		var err error
-		if seq, err = h.store.PutEvent(event, network, chat, id); err != nil {
-			log.Printf("%s: event not stored (%T)", network, err)
+		if seq, err = h.store.PutEvent(r); err != nil {
+			log.Printf("%s: event not stored (%T)", r.network, err)
 		}
 	}
 	h.push(event, seq, data)
 }
 
 // reference is what of data its stored event names, and whether it's stored at all.
-func reference(data any) (network, chat, id string, kept bool) {
+func reference(data any) (eventRow, bool) {
 	switch d := data.(type) {
 	case Account:
-		return d.Network, "", "", true
+		return eventRow{network: d.Network}, true
 	case Chat:
-		return d.Network, d.ID, "", true
+		return eventRow{network: d.Network, chat: d.ID}, true
 	case Message:
-		return d.Network, d.Chat, d.ID, true
+		return eventRow{network: d.Network, chat: d.Chat, id: d.ID, changed: d.Changed}, true
 	case SendResult:
-		return d.Network, d.Chat, d.LocalID, true
+		return eventRow{network: d.Network, chat: d.Chat, id: d.LocalID}, true
 	case ReadEvent:
-		return d.Network, d.Chat, d.MessageID, true
+		return eventRow{network: d.Network, chat: d.Chat, id: d.MessageID}, true
 	}
-	return "", "", "", false
+	return eventRow{}, false
 }
 
 // Events are the unconfirmed ones after a seq, oldest first, with what they name as it is now. A logout takes its
@@ -111,6 +112,7 @@ func (h *Hub) data(r eventRow) (any, error) {
 		if err != nil || !ok {
 			return nil, err
 		}
+		m.Changed = r.changed
 		return m, nil
 	case "send":
 		r, ok, err := h.store.sendResult(r.network, r.id)
@@ -225,11 +227,12 @@ func (h *Hub) comingUp(slots []*slot) bool {
 type eventRow struct {
 	seq                      int64
 	event, network, chat, id string
+	changed                  string // Message.Changed
 }
 
 // PutEvent stores an event and returns its seq, which grows even after confirmed ones are gone.
-func (s *Store) PutEvent(event, network, chat, id string) (int64, error) {
-	res, err := s.db.Exec(`INSERT INTO event (event, network, chat, id) VALUES (?, ?, ?, ?)`, event, network, chat, id)
+func (s *Store) PutEvent(r eventRow) (int64, error) {
+	res, err := s.db.Exec(`INSERT INTO event (event, network, chat, id, changed) VALUES (?, ?, ?, ?, ?)`, r.event, r.network, r.chat, r.id, r.changed)
 	if err != nil {
 		return 0, err
 	}
@@ -237,7 +240,7 @@ func (s *Store) PutEvent(event, network, chat, id string) (int64, error) {
 }
 
 func (s *Store) events(after int64, limit int) ([]eventRow, error) {
-	rows, err := s.db.Query(`SELECT seq, event, network, chat, id FROM event WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
+	rows, err := s.db.Query(`SELECT seq, event, network, chat, id, changed FROM event WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +248,7 @@ func (s *Store) events(after int64, limit int) ([]eventRow, error) {
 	var out []eventRow
 	for rows.Next() {
 		var r eventRow
-		if err := rows.Scan(&r.seq, &r.event, &r.network, &r.chat, &r.id); err != nil {
+		if err := rows.Scan(&r.seq, &r.event, &r.network, &r.chat, &r.id, &r.changed); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

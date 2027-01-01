@@ -44,6 +44,19 @@ func (n igNet) Name() string {
 	return ""
 }
 
+// LoginPage asks for the session itself, and for what Instagram uses to route and trust it. Done is where Instagram lands
+// once the person is in: the feed, the inbox or a thread, or the one-tap prompt.
+func (n igNet) LoginPage() standby.LoginPage {
+	page := standby.LoginPage{
+		URL:  "https://www.instagram.com/accounts/login/",
+		Done: `^https://www\.instagram\.com/(?:direct/(?:inbox/|t/[0-9]+/)?|accounts/onetap/)?(?:\?.*)?$`,
+	}
+	for _, name := range []string{"sessionid", "csrftoken", "ds_user_id", "rur", "shbid", "shbts", "mid", "ig_did"} {
+		page.Cookies = append(page.Cookies, standby.LoginCookie{Name: name, Domain: "instagram.com", Required: len(page.Cookies) < 3})
+	}
+	return page
+}
+
 func (n igNet) LoginCookies(values string) error {
 	_, err := n.b.LoginCookies(values)
 	return err

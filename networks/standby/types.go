@@ -43,6 +43,7 @@ type Account struct {
 const (
 	LoginQR       = "qr"
 	LoginCode     = "code"
+	LoginCookies  = "cookies"
 	LoginComplete = "complete"
 	LoginFailed   = "failed"
 )
@@ -52,8 +53,24 @@ type LoginStep struct {
 	Type    string `json:"type"`
 	QR      string `json:"qr"`
 	// Code is what the person types into the network's app on this phone.
-	Code  string `json:"code"`
-	Error string `json:"error"`
+	Code string `json:"code"`
+	// Page is where the person logs in themselves, for a network that links with the session of its own page.
+	Page  *LoginPage `json:"page"`
+	Error string     `json:"error"`
+}
+
+// LoginPage is a network's own login page, and the cookies startLogin wants from it.
+type LoginPage struct {
+	URL string `json:"url"`
+	// Done is a regular expression that the page's address matches once the person is in; the cookies count only then.
+	Done    string        `json:"done"`
+	Cookies []LoginCookie `json:"cookies"`
+}
+
+type LoginCookie struct {
+	Name     string `json:"name"`
+	Domain   string `json:"domain"`
+	Required bool   `json:"required"`
 }
 
 // Login is how to link a network: by a QR code when it's empty, by a code for the account of Phone, or with the
@@ -112,10 +129,20 @@ type Message struct {
 	// Edited is when its text was last changed, 0 for never. Of a Deleted one only who sent it and when is left.
 	Edited  int64 `json:"edited"`
 	Deleted bool  `json:"deleted"`
+	// Changed is what a messageChanged event is about, one of the values below; nothing else says it.
+	Changed string `json:"changed,omitempty"`
 
 	// Where its media is, and what the network takes to fetch it; neither leaves the helper.
 	path, source string
 }
+
+// What changed about a message.
+const (
+	ChangedReactions = "reactions"
+	ChangedMedia     = "media"
+	ChangedText      = "text"
+	ChangedDeleted   = "deleted"
+)
 
 // Source is what the message's network takes to fetch its media.
 func (m Message) Source() string { return m.source }
@@ -249,6 +276,7 @@ type CodeLinker interface {
 
 // CookieLinker links with the session of the network's own login page; it returns once that is done.
 type CookieLinker interface {
+	LoginPage() LoginPage
 	LoginCookies(values string) error
 }
 

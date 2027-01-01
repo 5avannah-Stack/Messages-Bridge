@@ -50,7 +50,7 @@ isn't JSON is answered with `"id": null` and `bad_request`; an unknown method wi
 |---|---|---|
 | `info` | | `{"version": "0.5.0", "protocol": 4, "networks": ["whatsapp", "signal"]}`, on a phone with `"instagram"` |
 | `accounts` | | `[Account]`, one per network, linked or not |
-| `startLogin` | `{network, phone, cookies}` | `LoginStep`. With neither `phone` nor `cookies` it is a QR code. `phone`, the account's own number as international digits, asks WhatsApp for a code to type into WhatsApp on that phone. `cookies`, an object of names and values from Instagram's own login page, signs in to Instagram and answers once that is done. `unsupported` for a network without that way |
+| `startLogin` | `{network, phone, cookies}` | `LoginStep`. With neither `phone` nor `cookies` it is a QR code, or for Instagram the page to log in on. `phone`, the account's own number as international digits, asks WhatsApp for a code to type into WhatsApp on that phone. `cookies`, an object of names and values from Instagram's page, signs in to Instagram and answers once that is done. `unsupported` for a network without that way |
 | `cancelLogin` | `{network}` | `null` |
 | `logout` | `{network}` | `null`; logs out on the network and wipes that network's data. `offline` means it was wiped here but the network wasn't told: remove the linked device on the phone |
 | `setStandby` | `{network, standby}` | `null`; kept across restarts until logout. Off by default |
@@ -82,7 +82,8 @@ isn't linked; `markRead` answers `bad_request` for a message the helper doesn't 
 ```
 Account   {network, linked, accountId, name, phone, state, error, standby, connected}
           state: "logged_out" | "connecting" | "connected" | "sleeping" | "bad_credentials" | "transient_disconnect"
-LoginStep {network, type: "qr" | "code" | "complete" | "failed", qr, code, error}
+LoginStep {network, type: "qr" | "code" | "cookies" | "complete" | "failed", qr, code, page, error}
+          page: {url, done, cookies: [{name, domain, required}]}, or null
 Chat      {network, id, name, group, phone, handle, serverId, lastMs, unread, endToEnd, preview, previewFromMe,
            previewKind, seenMs, seenBy}
 Message   {network, chat, id, sender, senderName, senderPhone, fromMe, timestamp, kind, text, replyTo, history,
@@ -106,6 +107,9 @@ as `transient_disconnect` with the reason in `error`; a network that ends the li
 (`ready`), to be fetched by `media` (`away`), or lost (`gone`). A live file downloads by itself, and a `messageChanged`
 event says when it's here. Several photos sent together are a message each, as on the phone (`OVERVIEW.md`).
 
+With `cookies`, the person logs in on `page.url` in the app's own web view. Once the page's address matches `page.done`, a
+regular expression, the app reads the cookies named there and passes them to `startLogin`.
+
 `Message.edited` is when its text was last changed, in ms, or 0. A `deleted` one keeps only its sender and time.
 
 `Chat.seenMs` is how far someone else has read the person's messages, as a message's time, and 0 while nobody has.
@@ -122,7 +126,7 @@ and `sender` is empty for the person's own.
 | `login` | `LoginStep` | A login's next step: a renewed QR code, `complete` or `failed`. |
 | `chat` | `Chat` | A chat is new or changed. |
 | `message` | `Message` | A message arrived, live, from another of the person's devices, or from history (`history: true`). A live one is followed by its chat's `chat` event. |
-| `messageChanged` | `Message` | Something about a message it already has changed: its reactions, its media, its text, or it was deleted. |
+| `messageChanged` | `Message` | Something about a message it already has changed: `changed` in it says what, `"reactions"`, `"media"`, `"text"` or `"deleted"`. |
 | `typing` | `{network, chat, sender, senderName, typing}` | Someone is writing, or stopped. Nothing says when they just leave, so the client ends it after a while by itself. Only Signal tells; WhatsApp does only for a device that shows itself online. |
 | `send` | `{localId, network, chat, id, ok, error}` | A `send` ended. A sent text first comes back as a `message` with `fromMe: true` and its `localId`, then its chat's `chat` event with the new `lastMs` and preview, as on the phone (`CONTRACT.md`, Sending). A send that can't connect within 30 seconds ends with `error: "offline"`; one the helper was stopped in the middle of ends with `"interrupted"` when it next starts. |
 | `read` | `{network, chat, messageId}` | Read up to there on another device. |

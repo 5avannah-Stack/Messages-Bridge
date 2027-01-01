@@ -65,7 +65,8 @@ func OpenStore(path string) (*Store, error) {
 			PRIMARY KEY (network, chat, who))`,
 		// What the phone's client hasn't confirmed yet (phone.go). A row names what happened; the store has the rest.
 		`CREATE TABLE IF NOT EXISTS event (
-			seq INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL, network TEXT NOT NULL, chat TEXT NOT NULL, id TEXT NOT NULL)`,
+			seq INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL, network TEXT NOT NULL, chat TEXT NOT NULL, id TEXT NOT NULL,
+			changed TEXT NOT NULL)`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			db.Close()

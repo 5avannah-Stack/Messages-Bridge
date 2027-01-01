@@ -67,7 +67,12 @@ func (f *fakeNet) CancelLogin()             {}
 
 func (f *fakeNet) LoginCode(phone string) (string, error) { return "CODE-" + phone, nil }
 
-func (f *fakeNet) LoginCookies(values string) error {
+// pageNet links with the session of its own login page.
+type pageNet struct{ *fakeNet }
+
+func (f pageNet) LoginPage() LoginPage { return LoginPage{URL: "https://example.invalid/login"} }
+
+func (f pageNet) LoginCookies(values string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if values != `{"session":"synthetic"}` {
@@ -235,6 +240,7 @@ type env struct {
 	nets  []*fakeNet // every fakeNet opened, the current one last
 	link  bool       // whether the next fakeNet starts linked
 	phone bool       // a hub for a phone
+	page  bool       // the network is a pageNet
 }
 
 func newEnv(t *testing.T, linked bool) *env {
@@ -262,6 +268,9 @@ func (e *env) open() {
 		n := &fakeNet{l: l, linked: e.link}
 		e.link = false // a network opened again after a logout starts logged out
 		e.nets = append(e.nets, n)
+		if e.page {
+			return pageNet{n}, nil
+		}
 		return n, nil
 	}}
 	open := NewHub
