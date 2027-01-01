@@ -250,7 +250,8 @@ func TestTextMessagesBecomeEvents(t *testing.T) {
 	b, r, _ := open(t)
 	b.handle(incoming("A1", friend, friend, &waE2E.Message{Conversation: proto.String("plain")}))
 	b.handle(incoming("A2", group, friend, &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text: proto.String("a reply"), ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("A1")}}}))
+		Text: proto.String("a reply"), ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("A1")},
+		MatchedText: proto.String("example.invalid/a"), Title: proto.String("A page"), Description: proto.String("About it"), JPEGThumbnail: []byte{1}}}))
 	b.handle(incoming("A3", friend, friend, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_EPHEMERAL_SETTING.Enum()}}))
 
 	// A person's first live message names their chat with their push name.
@@ -266,7 +267,8 @@ func TestTextMessagesBecomeEvents(t *testing.T) {
 	}
 	var second message
 	r.nextOf(t, "message", &second)
-	if second.Text != "a reply" || second.Chat != group.String() || second.Sender != friend.String() || second.ReplyTo != "A1" {
+	if second.Text != "a reply" || second.Chat != group.String() || second.Sender != friend.String() || second.ReplyTo != "A1" ||
+		second.Link == nil || second.Link.URL != "https://example.invalid/a" || second.Link.Title != "A page" || len(second.Link.Image) != 1 || first.Link != nil {
 		t.Fatalf("group message = %+v", second)
 	}
 	r.mu.Lock()

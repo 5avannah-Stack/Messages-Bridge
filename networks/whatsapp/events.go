@@ -86,6 +86,16 @@ type message struct {
 	ReplyTo     string `json:"replyTo,omitempty"`
 	// What people had given it already, for a message from history.
 	Reactions []reaction `json:"reactions,omitempty"`
+	Link      *link      `json:"link,omitempty"`
+}
+
+// link is the card the sender's own app made for an address in the text, so showing it asks nobody. Image is a small JPEG,
+// where the network sends one along.
+type link struct {
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+	Text  string `json:"text,omitempty"`
+	Image []byte `json:"image,omitempty"`
 }
 
 // reaction is one person's reaction to the message ID, their only one: a new one replaces it, and an empty Emoji means
@@ -381,7 +391,8 @@ func (b *Bridge) describe(v *events.Message) (message, whatsmeow.DownloadableMes
 	case msg.GetConversation() != "":
 		m.Kind, m.Text = "text", msg.GetConversation()
 	case msg.GetExtendedTextMessage() != nil:
-		m.Kind, m.Text = "text", msg.GetExtendedTextMessage().GetText()
+		x := msg.GetExtendedTextMessage()
+		m.Kind, m.Text, m.Link = "text", x.GetText(), linkOf(x)
 	case msg.GetImageMessage() != nil:
 		x := msg.GetImageMessage()
 		m.Kind, m.Text, m.Mime, m.Size = "image", x.GetCaption(), x.GetMimetype(), x.GetFileLength()
@@ -407,6 +418,27 @@ func (b *Bridge) describe(v *events.Message) (message, whatsmeow.DownloadableMes
 		return m, x
 	}
 	return m, nil
+}
+
+// mostImage bounds a card's picture: WhatsApp's are a few kB, and a message goes to the app in one piece.
+const mostImage = 64 << 10
+
+func linkOf(x *waE2E.ExtendedTextMessage) *link {
+	url := x.GetMatchedText()
+	if url == "" || x.GetTitle() == "" {
+		return nil
+	}
+	if !strings.Contains(url, "://") {
+		url = "https://" + url
+	}
+	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
+		return nil
+	}
+	l := &link{URL: url, Title: x.GetTitle(), Text: x.GetDescription()}
+	if image := x.GetJPEGThumbnail(); len(image) <= mostImage {
+		l.Image = image
+	}
+	return l
 }
 
 func contextInfo(msg *waE2E.Message) *waE2E.ContextInfo {

@@ -11,13 +11,14 @@ import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendResult
 import java.io.File
+import org.json.JSONObject
 
 /**
  * One network's chats, history and sends, in `bridge.db` inside the network's folder, which also holds the
  * connector's own state and the media. Logging out deletes the whole folder.
  */
 class NetworkStore(context: Context, val network: String, val dir: File) :
-    SQLiteOpenHelper(context, File(dir, "bridge.db").path, null, 4) {
+    SQLiteOpenHelper(context, File(dir, "bridge.db").path, null, 5) {
 
     val mediaDir = File(dir, "media").apply { mkdirs() }
     val outboxDir = File(dir, "outbox").apply { mkdirs() }
@@ -40,7 +41,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
                 file_name TEXT, size INTEGER NOT NULL DEFAULT 0, duration_s INTEGER NOT NULL DEFAULT 0,
                 media_state INTEGER NOT NULL DEFAULT 0, media_path TEXT, history INTEGER NOT NULL DEFAULT 0,
                 reply_to TEXT, local_id TEXT, source TEXT, edited_ms INTEGER NOT NULL DEFAULT 0,
-                deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, id))""",
+                deleted INTEGER NOT NULL DEFAULT 0, link TEXT, PRIMARY KEY (chat_id, id))""",
         )
         db.execSQL("CREATE INDEX message_time ON message (chat_id, time_ms, id)")
         db.execSQL(
@@ -63,6 +64,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
             db.execSQL("ALTER TABLE message ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
             createChanges(db)
         }
+        if (oldVersion < 5) db.execSQL("ALTER TABLE message ADD COLUMN link TEXT")
     }
 
     /**
@@ -130,7 +132,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         val db = writableDatabase
         db.beginTransaction()
         try {
-            waiting(m)?.let { c -> if (c.text != null) m.apply { text = c.text; editedMs = c.atMs } else m.strip() }
+            waiting(m)?.let { c -> if (c.text != null) m.apply { text = c.text; editedMs = c.atMs; link = null } else m.strip() }
             val from = source.takeUnless { m.deleted }
             val v = ContentValues().apply {
                 put("chat_id", m.chatId)
@@ -153,6 +155,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
                 put("source", from)
                 put("edited_ms", m.editedMs)
                 put("deleted", if (m.deleted) 1 else 0)
+                put("link", m.link?.let(GoEvents::json))
             }
             if (db.insertWithOnConflict("message", null, v, SQLiteDatabase.CONFLICT_IGNORE) == -1L) {
                 if (source != null) {
@@ -191,6 +194,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         mediaState = Message.MEDIA_NONE
         replyToId = null
         reactions = null
+        link = null
         editedMs = 0
     }
 
@@ -222,11 +226,11 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
             for ((m, path) in messages) {
                 if (m.deleted || !change.fits(m, group) || (change.text != null && (m.editedMs >= change.atMs || m.text == change.text))) continue
                 if (change.text != null) {
-                    db.execSQL("UPDATE message SET text = ?, edited_ms = ? WHERE chat_id = ? AND id = ?", arrayOf(change.text, change.atMs, chatId, m.id))
+                    db.execSQL("UPDATE message SET text = ?, edited_ms = ?, link = NULL WHERE chat_id = ? AND id = ?", arrayOf(change.text, change.atMs, chatId, m.id))
                 } else {
                     db.execSQL(
                         "UPDATE message SET deleted = 1, kind = ${Message.KIND_TEXT}, text = NULL, edited_ms = 0, mime = NULL, file_name = NULL, size = 0, duration_s = 0, " +
-                            "media_state = ${Message.MEDIA_NONE}, media_path = NULL, reply_to = NULL, source = NULL WHERE chat_id = ? AND id = ?",
+                            "media_state = ${Message.MEDIA_NONE}, media_path = NULL, reply_to = NULL, source = NULL, link = NULL WHERE chat_id = ? AND id = ?",
                         arrayOf(chatId, m.id),
                     )
                     db.execSQL("DELETE FROM reaction WHERE chat_id = ? AND message_id = ?", arrayOf(chatId, m.id))
@@ -441,6 +445,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         it.reactions = reactions(it.chatId, it.id)
         it.editedMs = long("edited_ms")
         it.deleted = int("deleted") == 1
+        it.link = str("link")?.let { json -> GoEvents.link(JSONObject(json)) }
     }
 
     private fun Cursor.reaction() = Reaction().also {

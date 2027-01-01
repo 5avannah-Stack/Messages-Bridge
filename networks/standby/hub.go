@@ -1068,6 +1068,7 @@ type goEvent struct {
 	By        string     `json:"by"`
 	IDs       []string   `json:"ids"`
 	UpToMs    int64      `json:"upToMs"`
+	Link      *Link      `json:"link"`
 	On        bool       `json:"on"`
 }
 
@@ -1114,7 +1115,7 @@ func (h *Hub) onEvent(s *slot, gen int, kind string, payload []byte) {
 		m := Message{Network: s.id, Chat: e.Chat, ID: e.ID, Sender: e.Sender, SenderName: e.PushName,
 			SenderPhone: e.SenderPhone, FromMe: e.FromMe, Timestamp: e.Timestamp, Kind: kindOf(e.Kind), Text: e.Text,
 			ReplyTo: e.ReplyTo, History: e.History, Mime: e.Mime, FileName: e.FileName, Size: e.Size, Seconds: e.Seconds,
-			Reactions: e.Reactions, Edited: e.Edited, source: e.Source}
+			Reactions: e.Reactions, Edited: e.Edited, Link: e.Link, source: e.Source}
 		switch {
 		case e.Media || e.Source != "":
 			m.Media = MediaAway

@@ -1,5 +1,7 @@
 package cz.teous.messages.bridge.core
 
+import org.junit.Assert.assertNull
+import org.json.JSONObject
 import android.database.sqlite.SQLiteDatabase
 import android.app.Application
 import org.robolectric.RuntimeEnvironment
@@ -108,5 +110,16 @@ class NetworkStoreTest {
         assertEquals("a", chat.preview)
         assertEquals(1, chat.unread)
         assertFalse(put("a", 100))
+    }
+
+    /** As the networks write it; an edit leaves the card behind, since it was for the text before. */
+    @Test
+    fun aLinksCardStaysWithItsText() {
+        val told = JSONObject("""{"id":"l","chat":"c","timestamp":5,"kind":"text","text":"see https://example.invalid/a","link":{"url":"https://example.invalid/a","title":"A page","image":"AQID"}}""")
+        store.putMessage(GoEvents.message("test", told))
+        val link = store.message("c", "l")!!.link!!
+        assertEquals(listOf("https://example.invalid/a", "A page", null, 3), listOf(link.url, link.title, link.text, link.image?.size))
+        store.change("c", "l", Change("never mind", 9, null))
+        assertNull(store.message("c", "l")!!.link)
     }
 }

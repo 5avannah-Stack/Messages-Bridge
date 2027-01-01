@@ -1,6 +1,8 @@
 package cz.teous.messages.bridge.core
 
+import android.util.Base64
 import cz.teous.messages.bridge.contract.Chat
+import cz.teous.messages.bridge.contract.LinkPreview
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.Typing
@@ -50,7 +52,19 @@ internal object GoEvents {
         replyToId = json.text("replyTo")
         editedMs = json.optLong("edited")
         reactions = json.optJSONArray("reactions")?.let { a -> Array(a.length()) { reaction(a.getJSONObject(it)) } }
+        link = json.optJSONObject("link")?.let(::link)
     }
+
+    /** A link's card, as the networks and [NetworkStore] write it. */
+    fun link(json: JSONObject) = LinkPreview().apply {
+        url = json.getString("url")
+        title = json.getString("title")
+        text = json.text("text")
+        image = json.text("image")?.let { Base64.decode(it, Base64.DEFAULT) }
+    }
+
+    fun json(link: LinkPreview): String =
+        JSONObject().put("url", link.url).put("title", link.title).put("text", link.text).put("image", link.image?.let { Base64.encodeToString(it, Base64.NO_WRAP) }).toString()
 
     /** What the network takes to fetch the message's media later ([Connector.fetchMedia]). */
     fun source(json: JSONObject): String? = json.text("source")
