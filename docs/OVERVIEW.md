@@ -199,6 +199,13 @@ them (`networks/standby`):
 - **Build:** natively on each computer, since libsignal links through cgo. On Windows that is libsignal for
   `x86_64-pc-windows-gnullvm` and a static link with llvm-mingw (`DESKTOP.md`, Building).
 
+## Server bridges
+
+`server-bridges/` isn't part of the app. It holds our changes to two bridges by mautrix that run on a server, each built
+from an exact upstream release. The newest heading in a bridge's `CHANGES.md` is its version. On a merge
+`.github/workflows/server-bridges.yml` runs `release.sh`, which builds and tests each version that has no tags yet and
+pushes two: its patches, and the whole changed source. It fails when a folder changed without a new version.
+
 ## Licences
 
 The app is AGPL-3.0-only; `android/contract` is MIT so Messages can copy it. Every Go module linked into the app:

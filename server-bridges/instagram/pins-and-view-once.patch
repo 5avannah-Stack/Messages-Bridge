@@ -1,0 +1,130 @@
+diff --git a/pkg/igconnector/capabilities.go b/pkg/igconnector/capabilities.go
+index 1f82ecd..75af6e9 100644
+--- a/pkg/igconnector/capabilities.go
++++ b/pkg/igconnector/capabilities.go
+@@ -51,7 +51,8 @@ func (ic *IGConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
+ }
+ 
+ func (ic *IGConnector) GetBridgeInfoVersion() (info, caps int) {
+-	return 1, 18
++	// 18 is upstream's; ours is apart from its numbers, so a change of either sends every room its features again.
++	return 1, 18_001
+ }
+ 
+ const MaxTextLength = 1000
+@@ -66,7 +67,7 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
+ }
+ 
+ func capID() string {
+-	base := "fi.mau.instagram.capabilities.2026_10_01"
++	base := "fi.mau.instagram.capabilities.2026_10_01+cz.teous.pins"
+ 	if ffmpeg.Supported() {
+ 		return base + "+ffmpeg"
+ 	}
+@@ -153,6 +154,10 @@ var igCaps = &event.RoomFeatures{
+ 	},
+ 	//LocationMessage: event.CapLevelPartialSupport,
+ 	DeleteChat: true,
++	State: event.StateFeatureMap{
++		// Tells the apps that a PinRequest reaches Instagram from here.
++		event.StatePinnedEvents.Type: {Level: event.CapLevelFullySupported},
++	},
+ }
+ 
+ var igCapsGroup *event.RoomFeatures
+@@ -162,8 +167,9 @@ func init() {
+ 	igCapsGroup = igCaps.Clone()
+ 	igCapsGroup.ID += "+group"
+ 	igCapsGroup.State = event.StateFeatureMap{
+-		event.StateRoomName.Type:   {Level: event.CapLevelFullySupported},
+-		event.StateRoomAvatar.Type: {Level: event.CapLevelFullySupported},
++		event.StateRoomName.Type:     {Level: event.CapLevelFullySupported},
++		event.StateRoomAvatar.Type:   {Level: event.CapLevelFullySupported},
++		event.StatePinnedEvents.Type: {Level: event.CapLevelFullySupported},
+ 	}
+ 	igCapsGroup.MemberActions = map[event.MemberAction]event.CapabilitySupportLevel{
+ 		event.MemberActionLeave:  event.CapLevelFullySupported,
+diff --git a/pkg/igconnector/connector.go b/pkg/igconnector/connector.go
+index 58f2616..fd28ebf 100644
+--- a/pkg/igconnector/connector.go
++++ b/pkg/igconnector/connector.go
+@@ -32,6 +32,8 @@ type IGConnector struct {
+ 	Config  Config
+ 	MsgConv *igconv.MessageConverter
+ 	DB      *metadb.MetaDB
++
++	ownPins ownPins
+ }
+ 
+ var (
+@@ -45,6 +47,7 @@ func (ic *IGConnector) Init(bridge *bridgev2.Bridge) {
+ 	ic.DB = metadb.New(bridge.ID, bridge.DB.Database, ic.Bridge.Log.With().Str("db_section", "meta").Logger())
+ 	ic.MsgConv = igconv.New(bridge, ic.DB)
+ 	ic.MsgConv.DisableViewOnce = ic.Config.DisableViewOnce
++	ic.listenForPins()
+ }
+ 
+ func (ic *IGConnector) Start(ctx context.Context) error {
+diff --git a/pkg/igconnector/handlemeta.go b/pkg/igconnector/handlemeta.go
+index dbcf9cd..ed69d11 100644
+--- a/pkg/igconnector/handlemeta.go
++++ b/pkg/igconnector/handlemeta.go
+@@ -370,7 +370,7 @@ func (ic *IGClient) handleDelta(ctx context.Context, d *slidetypes.Delta) (retEr
+ 	case *slidetypes.MuteThreadEvent:
+ 		res = ic.handleMuteThread(portalKey, evt.IsMutedNow)
+ 	case *slidetypes.PinMessageEvent:
+-		res = ic.handlePinMessages(portalKey, evt)
++		res = ic.handlePinMessages(portalKey, d.UQSeqID, evt)
+ 	case slidetypes.UnknownEvent:
+ 		log.Warn().Msg("Unrecognized event type in socket")
+ 		return nil
+@@ -685,11 +685,6 @@ func (ic *IGClient) handleMuteThread(portalKey networkid.PortalKey, isMuted bool
+ 	})
+ }
+ 
+-func (ic *IGClient) handlePinMessages(key networkid.PortalKey, evt *slidetypes.PinMessageEvent) bridgev2.EventHandlingResult {
+-	// TODO pinned messages aren't plumbed through bridgev2 yet
+-	return bridgev2.EventHandlingResultIgnored
+-}
+-
+ func (ic *IGClient) handleTyping(ctx context.Context, evt *slidetypes.TypingNotification) error {
+ 	threadKey, err := ic.Main.DB.GetFBIDForIGThread(ctx, evt.ThreadID, ic.UserLogin.ID)
+ 	if err != nil {
+diff --git a/pkg/msgconv/igconv/from-instagram.go b/pkg/msgconv/igconv/from-instagram.go
+index 48f8e7b..d0b677a 100644
+--- a/pkg/msgconv/igconv/from-instagram.go
++++ b/pkg/msgconv/igconv/from-instagram.go
+@@ -113,13 +113,13 @@ func (mc *MessageConverter) ToMatrix(
+ 		if (content.Attachment == nil || mc.DisableViewOnce) && content.ViewMode.ViewType() != "" {
+ 			cm.Parts = append(cm.Parts, mc.makeViewOnceError("image", content.ViewMode.ViewType()))
+ 		} else {
+-			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "raven image", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeImage)))
++			cm.Parts = append(cm.Parts, viewLimited(mc.wrapMedia(ctx, "raven image", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeImage)), content.ViewMode))
+ 		}
+ 	case *slidetypes.MessageContentRavenVideo:
+ 		if (content.Attachment == nil || mc.DisableViewOnce) && content.ViewMode.ViewType() != "" {
+ 			cm.Parts = append(cm.Parts, mc.makeViewOnceError("video", content.ViewMode.ViewType()))
+ 		} else {
+-			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "raven video", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeVideo)))
++			cm.Parts = append(cm.Parts, viewLimited(mc.wrapMedia(ctx, "raven video", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeVideo)), content.ViewMode))
+ 		}
+ 	case *slidetypes.MessageContentSticker:
+ 		cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "sticker", 0, mc.stickerReuploadParams(content)))
+@@ -178,6 +178,17 @@ func (mc *MessageConverter) MetaToMatrixText(ctx context.Context, text string, m
+ 	return textfmt.MetaToMatrixText(ctx, text, mentions.ToSocket(), mc.getBasicUserInfo)
+ }
+ 
++// viewLimited marks a photo or video that Instagram shows only once or twice, so the apps never save it by themselves.
++func viewLimited(part *bridgev2.ConvertedMessagePart, mode slidetypes.RavenViewMode) *bridgev2.ConvertedMessagePart {
++	switch mode {
++	case slidetypes.RavenViewModeViewOnce:
++		part.Content.BeeperViewLimited = &event.BeeperViewLimitedMedia{Type: "count", Count: 1}
++	case slidetypes.RavenViewModeViewTwice:
++		part.Content.BeeperViewLimited = &event.BeeperViewLimitedMedia{Type: "count", Count: 2}
++	}
++	return part
++}
++
+ func (mc *MessageConverter) makeViewOnceError(mediaType, viewed string) *bridgev2.ConvertedMessagePart {
+ 	body := fmt.Sprintf("This %s can only be %s once. Use the Instagram app to view.", mediaType, viewed)
+ 	return &bridgev2.ConvertedMessagePart{

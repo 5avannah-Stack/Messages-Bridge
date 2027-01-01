@@ -1,0 +1,74 @@
+diff --git a/pkg/connector/backfill.go b/pkg/connector/backfill.go
+index 8bec9f7..ab3a4d6 100644
+--- a/pkg/connector/backfill.go
++++ b/pkg/connector/backfill.go
+@@ -412,7 +412,7 @@ func (wa *WhatsAppClient) handleWAHistorySync(
+ 			lastItemTime = msgEvt.Info.Timestamp
+ 
+ 			msgType := getMessageType(msgEvt.Message)
+-			if msgType == "ignore" || strings.HasPrefix(msgType, "unknown_protocol_") || isHistoryHDChild(msgEvt) {
++			if msgType == "ignore" || strings.HasPrefix(msgType, "unknown_protocol_") || isHistoryHDChild(msgEvt) || isRedundantMediaCopy(msgEvt.Message) {
+ 				ignoredTypes++
+ 				continue
+ 			}
+@@ -850,7 +850,7 @@ func (wa *WhatsAppClient) convertHistorySyncMessages(
+ 				Msg("Content of event that failed to parse")
+ 			continue
+ 		}
+-		if isHistoryHDChild(evt) {
++		if isHistoryHDChild(evt) || isRedundantMediaCopy(evt.Message) {
+ 			continue
+ 		}
+ 		if !explodeOnError {
+diff --git a/pkg/connector/handlewhatsapp.go b/pkg/connector/handlewhatsapp.go
+index 4116543..d549fb7 100644
+--- a/pkg/connector/handlewhatsapp.go
++++ b/pkg/connector/handlewhatsapp.go
+@@ -17,6 +17,7 @@
+ package connector
+ 
+ import (
++	"cmp"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -393,6 +394,14 @@ func (wa *WhatsAppClient) handleWAMessage(ctx context.Context, evt *events.Messa
+ 
+ 	dontRenderEdited := false
+ 	messageAssoc := evt.Message.GetMessageContextInfo().GetMessageAssociation()
++	if isRedundantMediaCopy(evt.Message) {
++		wa.UserLogin.Log.Debug().
++			Str("message_id", evt.Info.ID).
++			Str("parent_id", messageAssoc.GetParentMessageKey().GetID()).
++			Stringer("assoc_type", messageAssoc.GetAssociationType()).
++			Msg("Ignoring redundant copy of media")
++		return
++	}
+ 	if assocType := messageAssoc.GetAssociationType(); assocType == waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD || assocType == waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD {
+ 		parentKey := messageAssoc.GetParentMessageKey()
+ 		protocolMsg, shouldHideEdit := makeHDMediaReplacementEdit(evt.Message, parentKey)
+@@ -450,6 +459,24 @@ func (wa *WhatsAppClient) handleWAMessage(ctx context.Context, evt *events.Messa
+ 	return wa.UserLogin.QueueRemoteEvent(wrappedEvt).Success
+ }
+ 
++// isRedundantMediaCopy checks if a message is another copy of media that has nothing to add to the original:
++// the HEVC version of a video that was already sent as H.264, or an HD replacement without any known content.
++func isRedundantMediaCopy(message *waE2E.Message) bool {
++	switch message.GetMessageContextInfo().GetMessageAssociation().GetAssociationType() {
++	case waE2E.MessageAssociation_HEVC_VIDEO_DUAL_UPLOAD:
++		return true
++	case waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD, waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD:
++		content := cmp.Or(message.GetAssociatedChildMessage().GetMessage(), message)
++		if edited := content.GetProtocolMessage().GetEditedMessage(); edited != nil {
++			content = cmp.Or(edited.GetAssociatedChildMessage().GetMessage(), edited)
++		}
++		msgType := getMessageType(content)
++		return msgType == "unknown" || msgType == "ignore"
++	default:
++		return false
++	}
++}
++
+ func makeHDMediaReplacementEdit(message *waE2E.Message, parentKey *waCommon.MessageKey) (*waE2E.ProtocolMessage, bool) {
+ 	protocolMsg := message.GetProtocolMessage()
+ 	associatedMessage := message.GetAssociatedChildMessage().GetMessage()

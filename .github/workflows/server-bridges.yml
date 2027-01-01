@@ -1,0 +1,40 @@
+name: Server bridges
+
+on:
+  pull_request:
+    paths: [server-bridges/**, .github/workflows/server-bridges.yml]
+  push:
+    branches: [staging]
+    paths: [server-bridges/**, .github/workflows/server-bridges.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        bridge: [whatsapp, instagram]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: server-bridges/release.sh check
+      - run: docker build server-bridges/${{ matrix.bridge }}
+
+  publish:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    concurrency: server-bridges
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          server-bridges/release.sh publish
