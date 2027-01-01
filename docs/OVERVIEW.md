@@ -81,6 +81,18 @@ History is fetched ahead of time, while a network is connected, never when the p
 is there when a screen opens): each connection runs one short pass per network, paced, that stops when the bridge
 disconnects and carries on at the next connection. Messages reads it from the bridge's store with `history()`.
 
+**Older photos, videos and files** come when they're opened, not with the history, which can name thousands of them. Each
+message keeps what its network takes to fetch its file later (`source` in the Go networks' events, each package's
+`later.go`; it never leaves the bridge), its `mediaState` is `AWAY`, and `openMedia` fetches it, keeps it and answers. A live
+file that failed to download is asked for the same way. Fetches run on the asking call's own thread, so a slow one holds up
+no send. Where each network's file is:
+
+- WhatsApp's servers keep a file for some weeks. After that the bridge asks the person's phone to put it there again, as
+  WhatsApp's own linked devices do, and waits up to 45 seconds for it.
+- Signal's servers keep a file for 45 days, and no device can be asked for it again.
+- Instagram's addresses run out after some days. The bridge reads the chat again for new ones, once for everything on those
+  pages, back to the 100 messages it keeps.
+
 ## WhatsApp
 
 A linked device on [whatsmeow](https://github.com/tulir/whatsmeow), as in Messages' spike
@@ -92,7 +104,7 @@ every Go network).
   devices; `qr` shows a QR code that renews until scanned. The device shows in WhatsApp as "Chrome (Linux)" from
   "Messages".
 - **Receiving:** text, images, video, audio, voice notes, files and stickers, with replies' targets. Live media
-  downloads to `media/` after its message; media from history sync isn't downloaded. Reactions come live and with
+  downloads to `media/` after its message. Reactions come live and with
   history. Edits and deletes are skipped for now. A person's chat takes their contact or push name.
 - **History:** WhatsApp sends a linked device its history once, right after pairing: chats with their unread counts and
   recent messages. For more, the bridge asks the person's phone, the way WhatsApp Web does (`backfill.go`, whatsmeow's
@@ -100,7 +112,7 @@ every Go network).
   recent chats that hold fewer than 100 messages each get one request for the 50 before their oldest, 4 to 8 seconds
   apart. Each request wakes the phone with a push. The phone answers when it's online, often at a later connection;
   an unanswered request is repeated after 6 hours, at most 3 times, and an answer with nothing older ends that chat's
-  history. Media in history isn't downloaded.
+  history.
 - **Sending:** text, replies (which carry the text they answer, as WhatsApp wants), reactions, and images, video,
   audio, voice notes and files up to 100 MB. WhatsApp doesn't echo what this device
   sends, so the connector adds the sent message to history itself.
@@ -125,7 +137,7 @@ which `networks/libsignal.sh` builds for each ABI at the version mautrix-signal 
   one.
 - **History:** while linking, Signal asks the person whether to transfer their message history. If they agree, the
   phone uploads an archive, and the bridge waits for it (up to an hour, while connected) and adds each chat's newest
-  1,000 messages as history; media in it isn't downloaded. If they don't, chats start with what arrives live. That
+  1,000 messages as history. If they don't, chats start with what arrives live. That
   archive is the only history a linked device ever gets: Signal's servers keep no messages once delivered, and Signal
   has no request to the phone for more, so there is nothing to fetch later.
 - **Receiving:** text, long texts (over 2 KiB, which Signal sends as an attachment), images, video, audio, voice notes,
@@ -158,16 +170,16 @@ encrypted: Meta removed the opt-in encryption on 8 May 2026, so the chats show a
   page of 20 at a time (`backfill.go`). Each connection reads the inbox's first page (skipped when it was read in the
   last two minutes, as right after a login); each of the 20 most recent chats that's new or has activity newer than the
   newest message here gets its newest page, then the 10 most recent get older pages until each holds 100 messages, as
-  Messages' server bridge keeps. Requests go one at a time, 2 to 5 seconds apart at random. Media in history isn't
-  downloaded.
+  Messages' server bridge keeps. Requests go one at a time, 2 to 5 seconds apart at random.
 - **News in those pages:** the socket replays what came during a sleep, except when Instagram asks for a resnapshot or the
   saved position is over a day old; it then starts from now, and the missed messages are only in the chats' pages. So a
   message in a chat's newest page that is newer than what the bridge has, and than what the person has read elsewhere, is
   reported live, with its media, and pages are read back until they meet what the bridge has, at most 100 messages. In a
   chat never read before, that is what is newer than the inbox was at the login. WhatsApp and Signal need nothing like it:
   their servers keep each message for a linked device until it's delivered, and history sync brings only older ones.
-- **Receiving:** text, photos, videos, voice notes, GIFs and stickers, and replies' targets. An album shows its first
-  photo or video with a line saying how many more. View-once photos and videos stay in Instagram; shared posts, reels
+- **Receiving:** text, photos, videos, voice notes, GIFs and stickers, and replies' targets. An album arrives as one
+  message per photo and video, as on Signal; a reaction or reply to any of them goes to the whole album, which is one message
+  for Instagram. View-once photos and videos stay in Instagram; shared posts, reels
   and links show as a line with their title and link. Reactions come live and with
   history. Edits, unsends and group changes are skipped.
 - **Sending:** text, replies, reactions, photos, videos and voice notes up to 100 MB; audio goes as a voice note, files can't go

@@ -23,7 +23,9 @@
   few pieces it needs itself (`ui/Look.kt`: the movement, sizes, colours and the light on a surface's edge), under the
   AGPL like the rest of the app.
 - WhatsApp's store uses modernc's pure-Go SQLite, which builds and tests the same everywhere; mattn's cgo SQLite is smaller (about 0.9 MB) and stays a build tag (`cgosqlite`) until its tests run on the PC.
-- Media from history isn't downloaded, on any network; only live media is.
+- Media from history is fetched when it's opened, on every network; only live media downloads by itself. A linked device
+  gets up to thousands of old messages at once, and fetching all their files would take the person's data and, on
+  Instagram, look like a scraper. The networks' pointers to the files are kept with the messages instead (`later.go`).
 - **History ahead of time** (`phone-apps`, Content is there when a screen opens). Each network's history is fetched in
   the background while it's connected, so Messages never waits on a network while the person scrolls. Instagram reads
   pages as its web client does, for the 20 most recent chats and back to 100 messages in the 10 most recent, 2 to 5

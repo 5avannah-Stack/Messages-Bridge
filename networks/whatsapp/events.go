@@ -3,8 +3,6 @@ package whatsapp
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -62,7 +60,8 @@ type chat struct {
 }
 
 // message's Kind is "text", "image", "video", "audio", "voice", "file", "sticker" or "other". Live media arrives
-// later as a "media" event with the same ID; history media isn't downloaded (Media is false).
+// later as a "media" event with the same ID. History media isn't downloaded (Media is false): Source is what FetchMedia
+// takes to fetch it once it's wanted.
 type message struct {
 	ID          string `json:"id"`
 	Chat        string `json:"chat"`
@@ -78,6 +77,7 @@ type message struct {
 	Size        uint64 `json:"size,omitempty"`
 	Seconds     uint32 `json:"seconds,omitempty"`
 	Media       bool   `json:"media"`
+	Source      string `json:"source,omitempty"`
 	History     bool   `json:"history"`
 	ReplyTo     string `json:"replyTo,omitempty"`
 	// What people had given it already, for a message from history.
@@ -141,6 +141,8 @@ func (b *Bridge) handle(evt any) {
 		if v.IsFromMe && (v.Type == types.ReceiptTypeRead || v.Type == types.ReceiptTypeReadSelf) && len(v.MessageIDs) > 0 {
 			b.emit("read", read{Chat: v.Chat.String(), ID: v.MessageIDs[len(v.MessageIDs)-1]})
 		}
+	case *events.MediaRetry:
+		b.onMediaRetry(v)
 	case *events.HistorySync:
 		b.mu.Lock()
 		b.historyAt = time.Now()
@@ -173,6 +175,9 @@ func (b *Bridge) onMessage(v *events.Message, history bool, given ...*waWeb.Reac
 		}
 	}
 	m.Media = downloadable != nil && !history
+	if downloadable != nil {
+		m.Source = sourceOf(v.Info, v.Message)
+	}
 	b.noteMessage(m, v.Info.Chat)
 	b.emit("message", m)
 	if m.Media {
@@ -336,15 +341,7 @@ func (b *Bridge) fetchMedia(m message, d whatsmeow.DownloadableMessage) {
 	out := media{ID: m.ID, Chat: m.Chat}
 	data, err := b.download(ctx, d)
 	if err == nil {
-		// Message IDs are WhatsApp's hex strings, but the name is cleaned anyway since it comes off the network.
-		name := strings.Map(func(r rune) rune {
-			if r == '/' || r == '\\' || r == '.' {
-				return '_'
-			}
-			return r
-		}, m.ID) + extension(m.Mime)
-		out.Path = filepath.Join(b.mediaDir, name)
-		err = os.WriteFile(out.Path, data, 0o600)
+		out.Path, err = b.saveMedia(m.ID, m.Mime, data)
 	}
 	if err != nil {
 		out.Path, out.Error = "", err.Error()

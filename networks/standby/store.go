@@ -46,6 +46,11 @@ func OpenStore(path string) (*Store, error) {
 			network TEXT NOT NULL, local_id TEXT NOT NULL, chat TEXT NOT NULL, state INTEGER NOT NULL,
 			message_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', time_ms INTEGER NOT NULL,
 			PRIMARY KEY (network, local_id))`,
+		// One row per person and message; who is empty for the person's own. One taken back stays as an empty emoji, so an
+		// older copy from history can't bring it back.
+		`CREATE TABLE IF NOT EXISTS reaction (
+			network TEXT NOT NULL, chat TEXT NOT NULL, message TEXT NOT NULL, who TEXT NOT NULL, emoji TEXT NOT NULL,
+			time_ms INTEGER NOT NULL, PRIMARY KEY (network, chat, message, who))`,
 		`CREATE TABLE IF NOT EXISTS network (
 			network TEXT PRIMARY KEY, standby INTEGER NOT NULL DEFAULT 0, last_up_ms INTEGER NOT NULL DEFAULT 0)`,
 	} {
@@ -54,7 +59,31 @@ func OpenStore(path string) (*Store, error) {
 			return nil, fmt.Errorf("store tables: %w", err)
 		}
 	}
+	if err := addMediaColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store columns: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// addMediaColumns brings a store made before protocol 2 up to date; what it holds stays.
+func addMediaColumns(db *sql.DB) error {
+	var has int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('message') WHERE name = 'source'`).Scan(&has); err != nil || has > 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, column := range []string{"mime TEXT NOT NULL DEFAULT ''", "file_name TEXT NOT NULL DEFAULT ''", "size INTEGER NOT NULL DEFAULT 0",
+		"seconds INTEGER NOT NULL DEFAULT 0", "media TEXT NOT NULL DEFAULT ''", "path TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''"} {
+		if _, err := tx.Exec(`ALTER TABLE message ADD COLUMN ` + column); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -114,7 +143,8 @@ func scanChats(rows *sql.Rows) ([]Chat, error) {
 }
 
 // PutMessage stores m unless it's already there, and moves its chat along: last activity, the preview when it's the
-// newest message, and one more unread for a live message from someone else. It returns false for a repeat.
+// newest message, and one more unread for a live message from someone else. It returns false for a repeat, which can
+// still say how to fetch media the store had no source for.
 func (s *Store) PutMessage(m Message) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -122,14 +152,21 @@ func (s *Store) PutMessage(m Message) (bool, error) {
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`INSERT OR IGNORE INTO message (network, chat, id, sender, sender_name, sender_phone, from_me,
-		time_ms, kind, text, reply_to, history, local_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		time_ms, kind, text, reply_to, history, local_id, mime, file_name, size, seconds, media, path, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Network, m.Chat, m.ID, m.Sender, m.SenderName, m.SenderPhone, m.FromMe, m.Timestamp, m.Kind, m.Text,
-		m.ReplyTo, m.History, m.LocalID)
+		m.ReplyTo, m.History, m.LocalID, m.Mime, m.FileName, m.Size, m.Seconds, m.Media, m.path, m.source)
 	if err != nil {
 		return false, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil
+		if m.source != "" {
+			if _, err := tx.Exec(`UPDATE message SET source = ?, mime = ?, media = CASE WHEN path = '' THEN ? ELSE media END
+				WHERE network = ? AND chat = ? AND id = ? AND source = ''`, m.source, m.Mime, MediaAway, m.Network, m.Chat, m.ID); err != nil {
+				return false, err
+			}
+		}
+		return false, tx.Commit()
 	}
 	unread := 0
 	if !m.FromMe && !m.History {
@@ -155,7 +192,7 @@ func (s *Store) PutMessage(m Message) (bool, error) {
 }
 
 const messageColumns = `network, chat, id, sender, sender_name, sender_phone, from_me, time_ms, kind, text, reply_to,
-	history, local_id`
+	history, local_id, mime, file_name, size, seconds, media, path, source`
 
 func (s *Store) Message(network, chat, id string) (Message, bool, error) {
 	rows, err := s.db.Query(`SELECT `+messageColumns+` FROM message WHERE network = ? AND chat = ? AND id = ?`,
@@ -163,7 +200,7 @@ func (s *Store) Message(network, chat, id string) (Message, bool, error) {
 	if err != nil {
 		return Message{}, false, err
 	}
-	msgs, err := scanMessages(rows)
+	msgs, err := s.withReactions(scanMessages(rows))
 	if err != nil || len(msgs) == 0 {
 		return Message{}, false, err
 	}
@@ -185,7 +222,7 @@ func (s *Store) History(network, chat string, beforeMs int64, beforeID string, l
 	if err != nil {
 		return nil, false, err
 	}
-	msgs, err := scanMessages(rows)
+	msgs, err := s.withReactions(scanMessages(rows))
 	if err != nil {
 		return nil, false, err
 	}
@@ -201,12 +238,75 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	for rows.Next() {
 		var m Message
 		if err := rows.Scan(&m.Network, &m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.SenderPhone, &m.FromMe,
-			&m.Timestamp, &m.Kind, &m.Text, &m.ReplyTo, &m.History, &m.LocalID); err != nil {
+			&m.Timestamp, &m.Kind, &m.Text, &m.ReplyTo, &m.History, &m.LocalID, &m.Mime, &m.FileName, &m.Size, &m.Seconds,
+			&m.Media, &m.path, &m.source); err != nil {
 			return nil, err
 		}
 		msgs = append(msgs, m)
 	}
 	return msgs, rows.Err()
+}
+
+// withReactions adds what people gave each message, oldest first. A reaction's name is the one its sender last wrote
+// under, since the networks name only their id.
+func (s *Store) withReactions(msgs []Message, err error) ([]Message, error) {
+	for i := range msgs {
+		if err != nil {
+			return nil, err
+		}
+		msgs[i].Reactions, err = s.reactions(msgs[i])
+	}
+	return msgs, err
+}
+
+func (s *Store) reactions(m Message) ([]Reaction, error) {
+	rows, err := s.db.Query(`SELECT who, emoji, time_ms, COALESCE((SELECT sender_name FROM message WHERE network = r.network
+		AND chat = r.chat AND sender = r.who AND sender_name != '' ORDER BY time_ms DESC LIMIT 1), '') FROM reaction r
+		WHERE network = ? AND chat = ? AND message = ? AND emoji != '' ORDER BY time_ms, who`, m.Network, m.Chat, m.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Reaction{}
+	for rows.Next() {
+		var r Reaction
+		if err := rows.Scan(&r.Sender, &r.Emoji, &r.Timestamp, &r.SenderName); err != nil {
+			return nil, err
+		}
+		r.FromMe = r.Sender == ""
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// PutReaction stores r in place of that person's reaction before it, unless that one is newer. The message may still be
+// on its way. It returns whether anything changed.
+func (s *Store) PutReaction(network, chat, message string, r Reaction) (bool, error) {
+	who := r.Sender
+	if r.FromMe {
+		who = ""
+	} else if who == "" {
+		return false, nil
+	}
+	var before string
+	var at int64
+	err := s.db.QueryRow(`SELECT emoji, time_ms FROM reaction WHERE network = ? AND chat = ? AND message = ? AND who = ?`,
+		network, chat, message, who).Scan(&before, &at)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if at > r.Timestamp {
+		return false, nil
+	}
+	_, err = s.db.Exec(`INSERT OR REPLACE INTO reaction (network, chat, message, who, emoji, time_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+		network, chat, message, who, r.Emoji, r.Timestamp)
+	return err == nil && before != r.Emoji, err
+}
+
+// SetMedia records where a message's media was saved, or with no path what became of it.
+func (s *Store) SetMedia(network, chat, id, media, path string) error {
+	_, err := s.db.Exec(`UPDATE message SET media = ?, path = ? WHERE network = ? AND chat = ? AND id = ?`, media, path, network, chat, id)
+	return err
 }
 
 // MarkRead clears a chat's unread count.
@@ -280,7 +380,7 @@ func (s *Store) Wipe(network string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"chat", "message", "send", "network"} {
+	for _, table := range []string{"chat", "message", "reaction", "send", "network"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE network = ?`, network); err != nil {
 			return err
 		}

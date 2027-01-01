@@ -6,12 +6,15 @@
 // It never logs message text, numbers or names.
 package standby
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Version is the helper's version; Protocol the line protocol's (docs/DESKTOP.md).
 const (
-	Version  = "0.2.0"
-	Protocol = 1
+	Version  = "0.3.0"
+	Protocol = 2
 )
 
 // Account states, as docs/DESKTOP.md names them.
@@ -78,6 +81,51 @@ type Message struct {
 	ReplyTo     string `json:"replyTo"`
 	History     bool   `json:"history"`
 	LocalID     string `json:"localId"`
+	Mime        string `json:"mime"`
+	FileName    string `json:"fileName"`
+	Size        int64  `json:"size"`
+	Seconds     int    `json:"seconds"`
+	// Media is one of the Media states below.
+	Media     string     `json:"media"`
+	Reactions []Reaction `json:"reactions"`
+
+	// Where its media is, and what the network takes to fetch it; neither leaves the helper.
+	path, source string
+}
+
+// Source is what the message's network takes to fetch its media.
+func (m Message) Source() string { return m.source }
+
+// What a message's media is: none at all, saved here, still to be fetched, or lost.
+const (
+	MediaNone  = ""
+	MediaReady = "ready"
+	MediaAway  = "away" // the "media" method fetches it
+	MediaGone  = "gone"
+)
+
+// Reaction is one person's, their only one on a message. An empty Emoji takes it back, and isn't listed.
+type Reaction struct {
+	Sender     string `json:"sender"`
+	SenderName string `json:"senderName"`
+	FromMe     bool   `json:"fromMe"`
+	Emoji      string `json:"emoji"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+// File is one to send: where it is, "image", "video", "audio", "voice" or "file", and what the other side shows of it.
+type File struct {
+	Path    string `json:"path"`
+	Kind    string `json:"kind"`
+	Mime    string `json:"mime"`
+	Name    string `json:"name"`
+	Seconds int    `json:"seconds"`
+}
+
+// MediaFile is a message's media, saved in the helper's folder.
+type MediaFile struct {
+	Path string `json:"path"`
+	Mime string `json:"mime"`
 }
 
 type SendResult struct {
@@ -102,6 +150,7 @@ const (
 	CodeNotLoggedIn    = "not_logged_in"
 	CodeUnsupported    = "unsupported"
 	CodeOffline        = "offline"
+	CodeGone           = "gone"
 	CodeInternal       = "internal"
 )
 
@@ -123,7 +172,10 @@ type Listener interface {
 	OnEvent(kind string, payload string)
 }
 
-// Network is one network's linked device, as the hub sees it: the Android app's Connector, for QR logins and text.
+// ErrGone is a Network's answer when nobody has a message's media any more.
+var ErrGone = errors.New("gone")
+
+// Network is one network's linked device, as the hub sees it: the Android app's Connector, with QR logins only.
 // Its calls may block on the network; the hub never calls them while holding its lock, since a network may report
 // events from inside a call.
 type Network interface {
@@ -138,8 +190,14 @@ type Network interface {
 	Disconnect()
 	// Logout unlinks this device on the network. The hub wipes the network's data afterwards.
 	Logout() error
-	// SendText sends and returns the network's id for the message.
-	SendText(chat, text string) (string, error)
+	// Send sends a text, or a file with text as its caption, and returns the network's id for the message. quote is the
+	// message it answers, or nil.
+	Send(chat, text string, file *File, quote *Message) (string, error)
+	// React gives m the person's reaction, or takes back the one they gave, which emoji names.
+	React(m Message, emoji string, remove bool) error
+	// FetchMedia fetches the media of a message that came without it, by its source, and returns the saved file; ErrGone
+	// when it's lost. It blocks while it does.
+	FetchMedia(m Message) (string, error)
 	// MarkRead sends read receipts for m and everything before it in its chat.
 	MarkRead(m Message) error
 	Close() error

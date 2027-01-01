@@ -76,6 +76,14 @@ class FakeConnector(val dir: File, val sink: ConnectorSink) : Connector {
         calls += "${if (remove) "unreact" else "react"} ${message.id} $emoji"
     }
 
+    /** What its servers have, by source. */
+    val files = mutableMapOf<String, String>()
+
+    override fun fetchMedia(message: Message, source: String): File {
+        calls += "fetch $source"
+        return File(dir, "media/${message.id}").apply { writeText(files[source] ?: throw MediaGone()) }
+    }
+
     override fun markRead(chatId: String, message: Message) {
         calls += "markRead ${message.id}"
     }

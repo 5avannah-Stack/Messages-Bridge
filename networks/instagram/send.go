@@ -65,7 +65,7 @@ func (b *Bridge) SendText(chatID, text, replyTo string) (string, error) {
 	resp, err := cli.SendMessage(ctx, &slidetypes.SendTextRequest{
 		IGThreadIGID:       &chatID,
 		OfflineThreadingID: otid(),
-		ReplyToMessageID:   nonEmpty(replyTo),
+		ReplyToMessageID:   nonEmpty(whole(replyTo)),
 		Text:               slidetypes.SensitiveString{Value: text},
 		SendAttribution:    ptr.Ptr("igd_web_chat_tab:in_thread"),
 	})
@@ -107,7 +107,7 @@ func (b *Bridge) SendMedia(chatID, path, kind, mime, caption, fileName string, s
 		AttachmentFBID:     strconv.FormatInt(attachment, 10),
 		ThreadID:           chatID,
 		OfflineThreadingID: otid(),
-		ReplyToMessageID:   nonEmpty(replyTo),
+		ReplyToMessageID:   nonEmpty(whole(replyTo)),
 	})
 	if err != nil {
 		return "", err
@@ -133,7 +133,7 @@ func (b *Bridge) React(chatID, messageID, emoji string, remove bool) error {
 		status = slidetypes.ReactionStatusDeleted
 	}
 	_, err = cli.SendReaction(ctx, &slidetypes.CreateReactionRequest{Input: slidetypes.ReactionInput{
-		Emoji: variationselector.Remove(emoji), MessageID: messageID, ReactionStatus: status, ThreadID: chatID,
+		Emoji: variationselector.Remove(emoji), MessageID: whole(messageID), ReactionStatus: status, ThreadID: chatID,
 	}})
 	return err
 }

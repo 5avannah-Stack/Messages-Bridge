@@ -23,6 +23,7 @@ import (
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 
 	"cz.teous/messages-bridge/networks/internal/sqlite"
@@ -48,8 +49,10 @@ type Bridge struct {
 	// requestHistory asks the person's phone for count messages before one; wait sleeps between requests. Tests
 	// replace them.
 	requestHistory func(ctx context.Context, before *types.MessageInfo, count int) error
-	wait           func(ctx context.Context, d time.Duration) bool
-	settle         time.Duration
+	// requestMedia asks the person's phone to put a message's file on WhatsApp's servers again (later.go).
+	requestMedia func(ctx context.Context, info *types.MessageInfo, key []byte) error
+	wait         func(ctx context.Context, d time.Duration) bool
+	settle       time.Duration
 
 	mu       sync.Mutex
 	qrSeen   chan struct{}      // closed on the login socket's first QR event, which PairPhone waits for
@@ -58,6 +61,8 @@ type Bridge struct {
 	backfillCancel context.CancelFunc // ends this connection's history requests
 	connectedAt    time.Time
 	historyAt      time.Time // the last history sync
+
+	retries map[string]chan *events.MediaRetry // who waits for the phone's answer, by message ID
 }
 
 var (
@@ -108,12 +113,17 @@ func Open(dir string, listener Listener) (*Bridge, error) {
 	}
 	b := &Bridge{db: db, container: container, listener: listener, mediaDir: mediaDir, wait: wait, settle: settle}
 	b.cli = whatsmeow.NewClient(device, nil)
-	b.download = b.cli.Download
+	b.download = func(ctx context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error) {
+		// A photo opened while the bridge slept comes right after the connect, which answers before it's logged in.
+		b.cli.WaitForConnection(20 * time.Second)
+		return b.cli.Download(ctx, msg)
+	}
 	b.upload = b.cli.Upload
 	b.requestHistory = func(ctx context.Context, before *types.MessageInfo, count int) error {
 		_, err := b.cli.SendPeerMessage(ctx, b.cli.BuildHistorySyncRequest(before, count))
 		return err
 	}
+	b.requestMedia = b.cli.SendMediaRetryReceipt
 	b.cli.AddEventHandler(b.handle)
 	return b, nil
 }

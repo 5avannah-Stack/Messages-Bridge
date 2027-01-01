@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.FutureTask
@@ -57,6 +58,8 @@ class Hub(
         @Volatile var holdUntil = 0L
         @Volatile var loginId: String? = null
         @Volatile var wantDisconnect = false
+        /** What is being fetched, by chat and message. */
+        val fetching = ConcurrentHashMap<String, Any>()
         /** The catch-up wants it (CatchUp). */
         @Volatile var catchingUp = false
         /**
@@ -293,8 +296,38 @@ class Hub(
     fun message(network: String, chatId: String, messageId: String): Message? = slot(network).store.message(chatId, messageId)
 
     fun openMedia(network: String, chatId: String, messageId: String): ParcelFileDescriptor {
-        val file = slot(network).store.mediaFile(chatId, messageId) ?: throw IllegalStateException("media not ready")
+        val slot = slot(network)
+        val file = slot.store.mediaFile(chatId, messageId) ?: fetch(slot, chatId, messageId)
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    /** Fetches media that came without its file, on the caller's thread, so sends don't wait for it. */
+    private fun fetch(slot: Slot, chatId: String, messageId: String): File {
+        val source = slot.store.source(chatId, messageId) ?: throw IllegalStateException("media not ready")
+        val message = slot.store.message(chatId, messageId) ?: throw IllegalArgumentException("unknown message")
+        check(slot.connector.isLoggedIn) { "not logged in" }
+        hold(slot, HOLD_CONNECT_MS)
+        // The connect the hold started comes first there.
+        FutureTask {}.also(slot.link::execute).get()
+        // Two asking for the same photo get the same fetch.
+        val lock = slot.fetching.computeIfAbsent("$chatId\n$messageId") { Any() }
+        try {
+            return synchronized(lock) {
+                slot.store.mediaFile(chatId, messageId) ?: slot.connector.fetchMedia(message, source).also {
+                    slot.store.setMedia(chatId, messageId, it)
+                    emit(Event.TYPE_MEDIA, slot.id, now(), chatId, messageId)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "${slot.id}: media failed (${e.javaClass.simpleName})")
+            if (e is MediaGone) {
+                slot.store.setMedia(chatId, messageId, null)
+                emit(Event.TYPE_MEDIA, slot.id, now(), chatId, messageId)
+            }
+            throw IllegalStateException(e.message ?: e.javaClass.simpleName)
+        } finally {
+            slot.fetching.remove("$chatId\n$messageId")
+        }
     }
 
     // Writing
@@ -556,9 +589,9 @@ class Hub(
             emit(Event.TYPE_CHAT, slot.id, now(), chat.id)
         }
 
-        override fun message(message: Message) {
+        override fun message(message: Message, source: String?) {
             message.network = slot.id
-            val fresh = slot.store.putMessage(message)
+            val fresh = slot.store.putMessage(message, source)
             // A repeat from a later history sync can still bring reactions given since.
             val given = message.reactions.orEmpty().count { slot.store.putReaction(message.chatId, message.id, it) }
             when {
@@ -573,7 +606,8 @@ class Hub(
         }
 
         override fun media(chatId: String, messageId: String, file: File?) {
-            slot.store.setMedia(chatId, messageId, file)
+            // A live file that didn't come can still be fetched when it's opened.
+            slot.store.setMedia(chatId, messageId, file, if (slot.store.source(chatId, messageId) != null) Message.MEDIA_AWAY else Message.MEDIA_FAILED)
             emit(Event.TYPE_MEDIA, slot.id, now(), chatId, messageId)
         }
 

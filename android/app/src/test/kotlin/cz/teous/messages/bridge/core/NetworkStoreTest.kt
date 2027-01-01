@@ -50,6 +50,28 @@ class NetworkStoreTest {
         assertFalse(second.hasMore)
     }
 
+    /** A store from before contract 7 keeps what it has, and learns how to fetch a photo when history brings it again. */
+    @Test
+    fun anOlderStoreIsBroughtUpToDate() {
+        store.putMessage(Message().apply { chatId = "c"; id = "p"; timeMs = 1; kind = Message.KIND_IMAGE })
+        store.writableDatabase.apply {
+            execSQL("ALTER TABLE message DROP COLUMN source")
+            execSQL("ALTER TABLE chat DROP COLUMN server_id")
+            version = 2
+        }
+        store.close()
+        NetworkStore(context, "fake", dir).use { again ->
+            val photo = again.message("c", "p")!!
+            assertEquals(Message.MEDIA_NONE, photo.mediaState)
+            assertFalse(again.putMessage(photo.apply { mime = "image/jpeg" }, "where"))
+            assertEquals(Message.MEDIA_AWAY, again.message("c", "p")!!.mediaState)
+            assertEquals("where", again.source("c", "p"))
+            again.putChat(Chat().apply { id = "c"; unread = -1; serverId = "synthetic" })
+            again.putChat(Chat().apply { id = "c"; unread = -1 })
+            assertEquals("synthetic", again.chat("c")!!.serverId)
+        }
+    }
+
     @Test
     fun chatMergeKeepsWhatAnUpdateLeavesOut() {
         store.putChat(Chat().apply { id = "c"; name = "Synthetic Group"; type = Chat.TYPE_GROUP; unread = 3; lastTimeMs = 10 })

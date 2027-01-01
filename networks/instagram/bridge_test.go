@@ -98,7 +98,8 @@ type fake struct {
 	history      *history // when set, threads carry messages and pages come from it
 	stateErr     error    // the saved position can't be used any more
 	loadFailures int
-	readUpTo     int64 // how far the person has read the thread on another device
+	old          []string // photos in the thread's newest page, by number
+	readUpTo     int64    // how far the person has read the thread on another device
 }
 
 func newFake() *fake { return &fake{connected: make(chan struct{}, 4)} }
@@ -155,6 +156,14 @@ func (f *fake) GetThread(context.Context, *slidetypes.GetThreadInfoRequest) (*sl
 	t := f.thread()
 	if f.history != nil {
 		t.SlideMessages = f.history.page("")
+	}
+	if f.old != nil {
+		t.SlideMessages = &slidetypes.SlideMessages{}
+		for _, n := range f.old {
+			t.SlideMessages.Edges = append(t.SlideMessages.Edges, slidetypes.Node[*slidetypes.Message]{Node: &slidetypes.Message{
+				ID: "mid.old" + n, Content: slidetypes.MessageContentWrapper{Content: &slidetypes.MessageContentImage{
+					Attachments: []*slidetypes.Attachment{{AttachmentCDNURL: "https://example.invalid/fresh" + n}}}}}})
+		}
 	}
 	return &slidetypes.ThreadInfoResponse{ThreadInfo: slidetypes.WrappedThreadInfo{AsIGDirectThread: t}}, nil
 }
@@ -383,14 +392,50 @@ func TestWhatEachContentBecomes(t *testing.T) {
 		"notice":  {`{"__typename":"SlideMessageAdminText","text_fragments":[]}`, "", ""},
 	}
 	for name, c := range cases {
-		m, url := describe(parse(t, `{"id":"mid.x","sender_fbid":"100000000000001","timestamp_ms":"1","content":`+c.content+`}`), threadID, self)
+		var m part
+		if parts := describe(parse(t, `{"id":"mid.x","sender_fbid":"100000000000001","timestamp_ms":"1","content":`+c.content+`}`), threadID, self); len(parts) > 0 {
+			m = parts[0]
+		}
+		url := m.url
 		if m.Kind != c.kind || url != c.url || (c.kind != "" && !m.FromMe) {
 			t.Errorf("%s: %+v %q", name, m, url)
 		}
 	}
-	post, _ := describe(parse(t, `{"id":"mid.x","timestamp_ms":"1","content":`+cases["post"].content+`}`), threadID, self)
+	post := describe(parse(t, `{"id":"mid.x","timestamp_ms":"1","content":`+cases["post"].content+`}`), threadID, self)[0]
 	if post.Text != "Synthetic post\nhttps://example.invalid/post" {
 		t.Errorf("shared post %q", post.Text)
+	}
+	album := describe(parse(t, `{"id":"mid.x","timestamp_ms":"1","replied_to_message_id":"mid.w","content":{"__typename":"SlideMessageMultiMediaContent",
+		"ordered_photo_video_attachments":[{"attachment_cdn_url":"https://example.invalid/1"},{"dash_manifest":"x","attachment_cdn_url":"https://example.invalid/2"}]}}`), threadID, self)
+	if len(album) != 2 || album[0].ID != "mid.x" || album[0].Kind != "image" || album[0].ReplyTo != "mid.w" ||
+		album[1].ID != "mid.x|1" || album[1].Kind != "video" || album[1].url != "https://example.invalid/2" || album[1].ReplyTo != "" {
+		t.Errorf("album %+v", album)
+	}
+}
+
+// Old photos of a chat are fetched when they're wanted. Their addresses run out after some days, and reading the chat
+// again renews all of them at once.
+func TestOldMedia(t *testing.T) {
+	b, _, f := loggedIn(t)
+	f.old = []string{"1", "2"}
+	stub(t, &download, func(_ context.Context, url, _ string) ([]byte, error) {
+		if strings.HasSuffix(url, "expired") {
+			return nil, errExpired
+		}
+		return []byte(url), nil
+	})
+	before := f.threads
+	for _, id := range f.old {
+		path, err := b.FetchMedia(threadID, "mid.old"+id, "image/jpeg", sourceOf("https://example.invalid/expired"))
+		if data, _ := os.ReadFile(path); err != nil || string(data) != "https://example.invalid/fresh"+id {
+			t.Fatalf("photo %s: %q %v", id, data, err)
+		}
+	}
+	if f.threads != before+1 {
+		t.Fatalf("the chat was read %d times", f.threads-before)
+	}
+	if _, err := b.FetchMedia(threadID, "mid.unsent", "image/jpeg", sourceOf("https://example.invalid/expired")); !errors.Is(err, ErrMediaGone) {
+		t.Fatalf("a message that's gone: %v", err)
 	}
 }
 

@@ -39,14 +39,14 @@ ConTacts sends requests: `{"id": 1, "method": "accounts", "params": {...}}`. The
 `{"id": 1, "result": ...}` or `{"id": 1, "error": {"code": "not_logged_in", "message": "..."}}`, in any order, and
 pushes events with no `id`: `{"event": "chat", "data": {...}}`.
 
-Error codes: `bad_request`, `unknown_network`, `not_logged_in`, `unsupported`, `offline`, `internal`. A line that
+Error codes: `bad_request`, `unknown_network`, `not_logged_in`, `unsupported`, `offline`, `gone`, `internal`. A line that
 isn't JSON is answered with `"id": null` and `bad_request`; an unknown method with `unsupported`.
 
 ### Methods
 
 | Method | Params | Result |
 |---|---|---|
-| `info` | | `{"version": "0.2.0", "protocol": 1, "networks": ["whatsapp", "signal"]}` |
+| `info` | | `{"version": "0.3.0", "protocol": 2, "networks": ["whatsapp", "signal"]}` |
 | `accounts` | | `[Account]`, one per network, linked or not |
 | `startLogin` | `{network}` | `LoginStep` |
 | `cancelLogin` | `{network}` | `null` |
@@ -55,7 +55,9 @@ isn't JSON is answered with `"id": null` and `bad_request`; an unknown method wi
 | `connect` | `{network}` | `null`; connects now and stays connected while not on standby |
 | `chats` | `{network, offset, limit}` | `[Chat]`, newest activity first |
 | `history` | `{network, chat, beforeMs, beforeId, limit}` | `{"messages": [Message], "more": bool}`, newest first, older than the anchor; `beforeMs` and `beforeId` omitted (or 0 and empty) for the newest page |
-| `send` | `{network, chat, text, localId}` | `null` at once; the outcome comes as a `send` event. `localId` is required and unique per network |
+| `send` | `{network, chat, text, localId, replyTo, file}` | `null` at once; the outcome comes as a `send` event. `localId` is required and unique per network. `replyTo` is the id of the message it answers, if any. `file` is `{path, kind, mime, name, seconds}`, with kind `image`, `video`, `audio`, `voice` or `file` and `text` as its caption; the file at `path` has to stay until the `send` event, and the helper keeps a copy of its own |
+| `react` | `{network, chat, messageId, emoji}` | `null` once the network has it, in place of the person's reaction before it; an empty `emoji` takes that one back. `offline` when the network can't be reached within 30 seconds |
+| `media` | `{network, chat, messageId}` | `{path, mime}`: the message's file in the helper's folder, to read and never to change. One that isn't here is fetched first, which takes as long as the network does. `gone` when nobody has it any more, or the message came before the helper kept where its file is |
 | `markRead` | `{network, chat, messageId}` | `null` |
 
 Logging in on a computer is by QR code only: WhatsApp's QR is scanned with WhatsApp on T's phone (Linked devices →
@@ -73,8 +75,10 @@ Account   {network, linked, accountId, name, phone, state, error, standby, conne
 LoginStep {network, type: "qr" | "complete" | "failed", qr, error}
 Chat      {network, id, name, group, phone, lastMs, unread, endToEnd, preview, previewFromMe}
 Message   {network, chat, id, sender, senderName, senderPhone, fromMe, timestamp, kind, text, replyTo, history,
-           localId}
+           localId, mime, fileName, size, seconds, media, reactions}
           kind: "text" | "image" | "video" | "audio" | "voice" | "file" | "sticker" | "other"
+          media: "" | "ready" | "away" | "gone"
+Reaction  {sender, senderName, fromMe, emoji, timestamp}
 ```
 
 Phone numbers (`Account.phone`, `Chat.phone`, `Message.senderPhone`) are international digits without `+`, as the
@@ -85,8 +89,12 @@ missing values throughout. WhatsApp's "replaced" (another client took the sessio
 as `transient_disconnect` with the reason in `error`; a network that ends the link shows as `bad_credentials` until
 `logout`.
 
-Media is not shown yet: a message with media arrives with its kind and caption, and ConTacts shows the kind's label.
-Live media still downloads into the network's folder, as on the phone.
+`Message.media` says where its file is: none at all (`""`, also a message a helper before 0.3.0 kept), saved here
+(`ready`), to be fetched by `media` (`away`), or lost (`gone`). A live file downloads by itself, and a `messageChanged`
+event says when it's here. Several photos sent together are a message each, as on the phone (`OVERVIEW.md`).
+
+`Message.reactions` lists one per person, oldest first. `senderName` is the name its sender last wrote under in that chat,
+and `sender` is empty for the person's own.
 
 ### Events
 
@@ -96,6 +104,7 @@ Live media still downloads into the network's folder, as on the phone.
 | `login` | `LoginStep` | A login's next step: a renewed QR code, `complete` or `failed`. |
 | `chat` | `Chat` | A chat is new or changed. |
 | `message` | `Message` | A message arrived, live, from another of T's devices, or from history (`history: true`). A live one is followed by its chat's `chat` event. |
+| `messageChanged` | `Message` | Something about a message it already has changed: its reactions, or its media. |
 | `send` | `{localId, network, chat, id, ok, error}` | A `send` ended. A sent text first comes back as a `message` with `fromMe: true` and its `localId`, then its chat's `chat` event with the new `lastMs` and preview, as on the phone (`CONTRACT.md`, Sending). A send that can't connect within 30 seconds ends with `error: "offline"`; one the helper was stopped in the middle of ends with `"interrupted"` when it next starts. |
 | `read` | `{network, chat, messageId}` | Read up to there on another device. |
 

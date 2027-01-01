@@ -16,7 +16,7 @@ import (
 
 // History is what Signal offers a new linked device: when the person agrees on their phone while linking, the phone
 // uploads a transfer archive of their chats, and this device downloads it once. Each chat's newest messages go to the
-// app as history; the archive's copy is dropped afterwards. Media in it isn't downloaded, as with WhatsApp.
+// app as history; the archive's copy is dropped afterwards. Media in it is fetched once it's wanted (later.go).
 const (
 	historyPerChat = 1000
 	metaHistory    = "history"
@@ -89,18 +89,20 @@ func (b *Bridge) reportHistory(ctx context.Context, cli *signalmeow.Client) erro
 			if author == uuid.Nil {
 				continue
 			}
-			m, ok := historyMessage(item, c.ID, author, func(id uint64) uuid.UUID { return recipientACI(recipient(id), cli.Store.ACI) })
-			if !ok {
+			parts := historyMessages(item, c.ID, author, func(id uint64) uuid.UUID { return recipientACI(recipient(id), cli.Store.ACI) })
+			if len(parts) == 0 {
 				continue
 			}
-			m.FromMe = author == cli.Store.ACI
-			for i := range m.Reactions {
-				m.Reactions[i].FromMe = m.Reactions[i].Sender == cli.Store.ACI.String()
+			for i := range parts {
+				parts[i].FromMe = author == cli.Store.ACI
+			}
+			for i := range parts[0].Reactions {
+				parts[0].Reactions[i].FromMe = parts[0].Reactions[i].Sender == cli.Store.ACI.String()
 			}
 			if in := item.GetIncoming(); in != nil && !in.Read {
 				c.Unread++
 			}
-			msgs = append(msgs, m)
+			msgs = append(msgs, parts...)
 		}
 		b.emit("chat", c)
 		for _, m := range msgs {
@@ -160,9 +162,9 @@ func recipientACI(r *backuppb.Recipient, self uuid.UUID) uuid.UUID {
 	return uuid.Nil
 }
 
-// historyMessage reads one archived item: standard messages (text, the first attachment's kind) and stickers. Others,
-// such as group updates and deleted messages, aren't history here.
-func historyMessage(item *backuppb.ChatItem, chatID string, author uuid.UUID, aciOf func(uint64) uuid.UUID) (message, bool) {
+// historyMessages reads one archived item as describe reads a live message: one message per attachment, the text with the
+// first. Standard messages and stickers are history here; others, such as group updates and deleted messages, aren't.
+func historyMessages(item *backuppb.ChatItem, chatID string, author uuid.UUID, aciOf func(uint64) uuid.UUID) []message {
 	m := message{
 		ID:        messageID(author, item.GetDateSent()),
 		Chat:      chatID,
@@ -180,21 +182,33 @@ func historyMessage(item *backuppb.ChatItem, chatID string, author uuid.UUID, ac
 				m.ReplyTo = messageID(a, q.GetTargetSentTimestamp())
 			}
 		}
-		if atts := sm.GetAttachments(); len(atts) > 0 {
-			p := atts[0].GetPointer()
-			m.Mime, m.FileName, m.Size = p.GetContentType(), p.GetFileName(), uint64(p.GetLocatorInfo().GetSize())
-			m.Kind = kindOf(p.GetContentType(), atts[0].GetFlag() == backuppb.MessageAttachment_VOICE_MESSAGE, false)
-		} else if m.Text == "" {
-			return m, false
+		m.Reactions = historyReactions(item, aciOf)
+		atts := sm.GetAttachments()
+		if len(atts) == 0 {
+			if m.Text == "" {
+				return nil
+			}
+			return []message{m}
 		}
+		out := make([]message, 0, len(atts))
+		for i, a := range atts {
+			one := m
+			if i > 0 {
+				one.ID, one.Text, one.ReplyTo, one.Reactions = m.ID+"|"+strconv.Itoa(i), "", "", nil
+			}
+			p := a.GetPointer()
+			one.Mime, one.FileName, one.Size, one.Source = p.GetContentType(), p.GetFileName(), uint64(p.GetLocatorInfo().GetSize()), archivedSource(p)
+			one.Kind = kindOf(p.GetContentType(), a.GetFlag() == backuppb.MessageAttachment_VOICE_MESSAGE, false)
+			out = append(out, one)
+		}
+		return out
 	case *backuppb.ChatItem_StickerMessage:
 		p := it.StickerMessage.GetSticker().GetData()
-		m.Kind, m.Mime, m.Size = "sticker", p.GetContentType(), uint64(p.GetLocatorInfo().GetSize())
-	default:
-		return m, false
+		m.Kind, m.Mime, m.Size, m.Source = "sticker", p.GetContentType(), uint64(p.GetLocatorInfo().GetSize()), archivedSource(p)
+		m.Reactions = historyReactions(item, aciOf)
+		return []message{m}
 	}
-	m.Reactions = historyReactions(item, aciOf)
-	return m, true
+	return nil
 }
 
 // historyReactions reads an archived message's reactions. FromMe is left to the caller, who knows the person's own id.

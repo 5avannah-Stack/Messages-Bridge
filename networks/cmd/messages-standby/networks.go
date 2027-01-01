@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 
 	"cz.teous/messages-bridge/networks/signalbridge"
@@ -47,7 +48,39 @@ func (n waNet) Disconnect()              { n.b.Disconnect() }
 func (n waNet) Logout() error            { return n.b.Logout() }
 func (n waNet) Close() error             { return n.b.Close() }
 
-func (n waNet) SendText(chat, text string) (string, error) { return n.b.SendText(chat, text, nil) }
+func (n waNet) Send(chat, text string, f *standby.File, quote *standby.Message) (string, error) {
+	var q *whatsapp.Quote
+	if quote != nil {
+		q = &whatsapp.Quote{ID: quote.ID, Sender: waSender(*quote), Text: quote.Text}
+	}
+	if f == nil {
+		return n.b.SendText(chat, text, q)
+	}
+	return n.b.SendMedia(chat, f.Path, f.Kind, f.Mime, text, f.Name, int64(f.Seconds), q)
+}
+
+func (n waNet) React(m standby.Message, emoji string, remove bool) error {
+	if remove {
+		emoji = ""
+	}
+	return n.b.React(m.Chat, waSender(m), m.ID, emoji)
+}
+
+func (n waNet) FetchMedia(m standby.Message) (string, error) {
+	path, err := n.b.FetchMedia(m.Chat, m.ID, m.Mime, m.Source())
+	if errors.Is(err, whatsapp.ErrMediaGone) {
+		return "", standby.ErrGone
+	}
+	return path, err
+}
+
+// waSender is a message's sender as whatsapp wants it: empty for the person's own.
+func waSender(m standby.Message) string {
+	if m.FromMe {
+		return ""
+	}
+	return m.Sender
+}
 
 // MarkRead names the sender only in a group, as WhatsAppConnector does.
 func (n waNet) MarkRead(m standby.Message) error {
@@ -71,4 +104,25 @@ func (n signalNet) Logout() error                    { return n.b.Logout() }
 func (n signalNet) Close() error                     { return n.b.Close() }
 func (n signalNet) MarkRead(m standby.Message) error { return n.b.MarkRead(m.Chat, m.ID) }
 
-func (n signalNet) SendText(chat, text string) (string, error) { return n.b.SendText(chat, text, "") }
+func (n signalNet) React(m standby.Message, emoji string, remove bool) error {
+	return n.b.React(m.Chat, m.ID, emoji, remove)
+}
+
+func (n signalNet) Send(chat, text string, f *standby.File, quote *standby.Message) (string, error) {
+	replyTo := ""
+	if quote != nil {
+		replyTo = quote.ID
+	}
+	if f == nil {
+		return n.b.SendText(chat, text, replyTo)
+	}
+	return n.b.SendMedia(chat, f.Path, f.Kind, f.Mime, text, f.Name, int64(f.Seconds), replyTo)
+}
+
+func (n signalNet) FetchMedia(m standby.Message) (string, error) {
+	path, err := n.b.FetchMedia(m.Chat, m.ID, m.Mime, m.Source())
+	if errors.Is(err, signalbridge.ErrMediaGone) {
+		return "", standby.ErrGone
+	}
+	return path, err
+}

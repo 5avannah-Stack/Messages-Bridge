@@ -248,7 +248,7 @@ func TestMessagesFromAPerson(t *testing.T) {
 
 func TestAttachmentsSplitAndDownload(t *testing.T) {
 	b, r := linkedBridge(t)
-	stub(t, &download, func(_ context.Context, a *signalpb.AttachmentPointer) ([]byte, error) {
+	stub(t, &download, func(_ context.Context, a *signalpb.AttachmentPointer, _ []byte) ([]byte, error) {
 		if a.GetContentType() == longText {
 			return []byte("the whole long text"), nil
 		}
@@ -466,19 +466,55 @@ func TestHistoryArchive(t *testing.T) {
 	item := &backuppb.ChatItem{
 		AuthorId: 2, DateSent: 1700000000000,
 		Item: &backuppb.ChatItem_StandardMessage{StandardMessage: &backuppb.StandardMessage{
-			Text:        &backuppb.Text{Body: "from before"},
-			Reactions:   []*backuppb.Reaction{{Emoji: "👍", AuthorId: 1, SentTimestamp: 1700000000001}, {Emoji: "👍", AuthorId: 9}},
-			Quote:       &backuppb.Quote{TargetSentTimestamp: proto.Uint64(1699999999999), AuthorId: 1},
-			Attachments: []*backuppb.MessageAttachment{{Pointer: &backuppb.FilePointer{ContentType: proto.String("video/mp4")}}},
+			Text:      &backuppb.Text{Body: "from before"},
+			Reactions: []*backuppb.Reaction{{Emoji: "👍", AuthorId: 1, SentTimestamp: 1700000000001}, {Emoji: "👍", AuthorId: 9}},
+			Quote:     &backuppb.Quote{TargetSentTimestamp: proto.Uint64(1699999999999), AuthorId: 1},
+			Attachments: []*backuppb.MessageAttachment{
+				{Pointer: &backuppb.FilePointer{ContentType: proto.String("video/mp4")}},
+				{Pointer: &backuppb.FilePointer{ContentType: proto.String("image/jpeg"), LocatorInfo: &backuppb.FilePointer_LocatorInfo{
+					Key: []byte("synthetic key"), Size: 7, TransitCdnKey: proto.String("synthetic"), TransitCdnNumber: proto.Uint32(3),
+					IntegrityCheck: &backuppb.FilePointer_LocatorInfo_PlaintextHash{PlaintextHash: []byte("hash")},
+				}}},
+			},
 		}},
 	}
-	m, ok := historyMessage(item, friend.String(), friend, func(id uint64) uuid.UUID { return ids[id] })
-	if !ok || !m.History || m.Media || m.Kind != "video" || m.Text != "from before" || m.ReplyTo != messageID(self, 1699999999999) ||
+	msgs := historyMessages(item, friend.String(), friend, func(id uint64) uuid.UUID { return ids[id] })
+	if len(msgs) != 2 {
+		t.Fatalf("an album of two is two messages: %+v", msgs)
+	}
+	m := msgs[0]
+	if !m.History || m.Media || m.Kind != "video" || m.Text != "from before" || m.ReplyTo != messageID(self, 1699999999999) ||
 		len(m.Reactions) != 1 || m.Reactions[0].Sender != self.String() || m.Reactions[0].Emoji != "👍" {
 		t.Fatalf("message %+v", m)
 	}
-	if _, ok := historyMessage(&backuppb.ChatItem{Item: &backuppb.ChatItem_UpdateMessage{}}, friend.String(), friend, nil); ok {
+	if m.Source != "" {
+		t.Fatal("a file that isn't on Signal's servers can't be fetched")
+	}
+	photo := msgs[1]
+	if photo.ID != m.ID+"|1" || photo.Kind != "image" || photo.Text != "" || len(photo.Reactions) != 0 || photo.Source == "" {
+		t.Fatalf("second %+v", photo)
+	}
+	if len(historyMessages(&backuppb.ChatItem{Item: &backuppb.ChatItem_UpdateMessage{}}, friend.String(), friend, nil)) != 0 {
 		t.Fatal("updates aren't history")
+	}
+
+	// Opened later: fetched by what the message said, and saved under its id.
+	b, _ := linkedBridge(t)
+	stub(t, &download, func(_ context.Context, a *signalpb.AttachmentPointer, plainHash []byte) ([]byte, error) {
+		if a.GetCdnKey() != "synthetic" || a.GetCdnNumber() != 3 || a.GetSize() != 7 || string(a.Key) != "synthetic key" || string(plainHash) != "hash" {
+			t.Errorf("asked for %+v %q", a, plainHash)
+		}
+		return []byte("a photo"), nil
+	})
+	path, err := b.FetchMedia(photo.Chat, photo.ID, photo.Mime, photo.Source)
+	if data, readErr := os.ReadFile(path); err != nil || readErr != nil || string(data) != "a photo" {
+		t.Fatalf("fetched %q: %v %v", path, err, readErr)
+	}
+	stub(t, &download, func(context.Context, *signalpb.AttachmentPointer, []byte) ([]byte, error) {
+		return nil, signalmeow.ErrAttachmentNotFound
+	})
+	if _, err := b.FetchMedia(photo.Chat, photo.ID, photo.Mime, photo.Source); !errors.Is(err, ErrMediaGone) {
+		t.Fatalf("gone from the servers: %v", err)
 	}
 }
 

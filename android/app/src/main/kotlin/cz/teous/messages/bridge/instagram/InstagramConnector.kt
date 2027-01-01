@@ -108,6 +108,9 @@ class InstagramConnector(private val dir: File, private val sink: ConnectorSink)
     override fun react(chatId: String, message: Message, emoji: String, remove: Boolean) =
         go.react(chatId, message.id, emoji, remove)
 
+    override fun fetchMedia(message: Message, source: String): File =
+        GoEvents.fetch { go.fetchMedia(message.chatId, message.id, message.mime.orEmpty(), source) }
+
     override fun markRead(chatId: String, message: Message) {
         if (message.fromMe) return
         go.markRead(chatId, message.id, message.timeMs)
@@ -117,7 +120,7 @@ class InstagramConnector(private val dir: File, private val sink: ConnectorSink)
         when (kind) {
             "state" -> sink.state(account(InstagramLogin.state(json), json.optString("reason").ifEmpty { null }))
             "chat" -> sink.chat(GoEvents.chat(BridgeContract.INSTAGRAM, json, endToEnd = false))
-            "message" -> sink.message(GoEvents.message(BridgeContract.INSTAGRAM, json))
+            "message" -> sink.message(GoEvents.message(BridgeContract.INSTAGRAM, json), GoEvents.source(json))
             "reaction" -> sink.reaction(json.getString("chat"), json.getString("id"), GoEvents.reaction(json))
             "media" -> sink.media(json.getString("chat"), json.getString("id"), (json.opt("path") as? String)?.let(::File))
             "read" -> sink.readElsewhere(json.getString("chat"), json.getString("id"))

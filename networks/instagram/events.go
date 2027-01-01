@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -40,9 +38,11 @@ type chat struct {
 	ID     string `json:"id"`
 	Name   string `json:"name,omitempty"`
 	Handle string `json:"handle,omitempty"`
-	Group  bool   `json:"group"`
-	LastMs int64  `json:"lastMs"`
-	Unread int    `json:"unread"`
+	// ServerID is what a server's bridge (mautrix-meta) calls the chat: Instagram's other number for it.
+	ServerID string `json:"serverId,omitempty"`
+	Group    bool   `json:"group"`
+	LastMs   int64  `json:"lastMs"`
+	Unread   int    `json:"unread"`
 }
 
 // touched is a chat whose activity changed and nothing else: it doesn't say whether it's a group.
@@ -52,8 +52,9 @@ type touched struct {
 	Unread int    `json:"unread"`
 }
 
-// message's Kind is "text", "image", "video", "voice", "sticker" or "other". Media arrives later as a "media" event
-// with the same ID.
+// message's Kind is "text", "image", "video", "voice", "sticker" or "other". Live media arrives later as a
+// "media" event with the same ID. History media isn't downloaded (Media is false): Source is what FetchMedia takes to
+// fetch it once it's wanted. Of an album, each photo or video is a message of its own, "|<n>" after the id from the second.
 type message struct {
 	ID        string `json:"id"`
 	Chat      string `json:"chat"`
@@ -66,6 +67,7 @@ type message struct {
 	Mime      string `json:"mime,omitempty"`
 	Seconds   uint32 `json:"seconds,omitempty"`
 	Media     bool   `json:"media"`
+	Source    string `json:"source,omitempty"`
 	History   bool   `json:"history"`
 	ReplyTo   string `json:"replyTo,omitempty"`
 	// What people had given it already, for a message from history.
@@ -195,10 +197,11 @@ func (b *Bridge) onMessage(ctx context.Context, threadID string, msg *slidetypes
 		return
 	}
 	cli, self := b.client()
-	m, url := describe(msg, threadID, self)
-	if m.Kind == "" {
+	parts := describe(msg, threadID, self)
+	if len(parts) == 0 {
 		return
 	}
+	m := parts[0]
 	t := b.thread(threadID)
 	if t.key == 0 && cli != nil {
 		// A new chat: fetch who it's with, which also gives the ids sending and read receipts need.
@@ -216,21 +219,52 @@ func (b *Bridge) onMessage(ctx context.Context, threadID string, msg *slidetypes
 		b.noteActivity(threadID, m.Timestamp)
 	}
 	b.emit("chat", touched{ID: threadID, LastMs: m.Timestamp, Unread: -1})
-	b.emitLive(m, url)
+	b.emitLive(parts)
 }
 
 // emitLive reports a message that is news, and downloads its media.
-func (b *Bridge) emitLive(m message, url string) {
-	m.Media = url != ""
-	b.emit("message", m)
-	if m.Media {
-		go b.fetchMedia(m, url)
+func (b *Bridge) emitLive(parts []part) {
+	for _, p := range parts {
+		p.Media = p.url != ""
+		b.emit("message", p.message)
+		if p.Media {
+			go b.fetchMedia(p.message, p.url)
+		}
 	}
 }
 
-// describe reads an Instagram message into the app's message and the URL of its media, if any. A Kind of "" means
-// the message isn't shown.
-func describe(msg *slidetypes.Message, threadID string, self int64) (message, string) {
+// part is a message for the app and the URL of its media, if it has any.
+type part struct {
+	message
+	url string
+}
+
+// describe reads an Instagram message into the app's: one, or one for each photo and video of an album, the reply and
+// reactions with the first. None means the message isn't shown.
+func describe(msg *slidetypes.Message, threadID string, self int64) []part {
+	m, atts := contentOf(msg, threadID, self)
+	if m.Kind == "" {
+		return nil
+	}
+	if len(atts) == 0 {
+		return []part{{message: m}}
+	}
+	parts := make([]part, 0, len(atts))
+	for i, a := range atts {
+		one := m
+		one.Kind, one.Mime, one.Source = a.kind, a.mime, sourceOf(a.url)
+		if i > 0 {
+			one.ID, one.Text, one.ReplyTo, one.Reactions = m.ID+"|"+strconv.Itoa(i), "", "", nil
+		}
+		parts = append(parts, part{one, a.url})
+	}
+	return parts
+}
+
+// file is one photo, video or sound of a message.
+type file struct{ kind, mime, url string }
+
+func contentOf(msg *slidetypes.Message, threadID string, self int64) (message, []file) {
 	m := message{
 		ID:        msg.ID,
 		Chat:      threadID,
@@ -257,45 +291,29 @@ func describe(msg *slidetypes.Message, threadID string, self int64) (message, st
 			m.Text = msg.TextBody
 		}
 	case *slidetypes.MessageContentImage:
-		if a := first(c.Attachments); a != nil {
-			m.Kind, m.Mime = "image", "image/jpeg"
-			return m, cdn(a)
-		}
+		return files(m, c.Attachments, "image")
 	case *slidetypes.MessageContentMultiMedia:
-		// An album: its first photo or video, and a line saying there is more.
-		if a := first(c.Attachments); a != nil {
-			m.Kind, m.Mime = "image", "image/jpeg"
-			if a.DashManifest != "" || strings.Contains(strings.ToLower(a.Typename), "video") {
-				m.Kind, m.Mime = "video", "video/mp4"
-			}
-			if len(c.Attachments) > 1 {
-				m.Text = fmt.Sprintf("+%d more in Instagram", len(c.Attachments)-1)
-			}
-			return m, cdn(a)
-		}
+		return files(m, c.Attachments, "")
 	case *slidetypes.MessageContentVideo:
-		if a := first(c.Videos); a != nil {
-			m.Kind, m.Mime = "video", "video/mp4"
-			return m, cdn(a)
-		}
+		return files(m, c.Videos, "video")
 	case *slidetypes.MessageContentAudio:
 		if len(c.AudioAttachments) > 0 && c.AudioAttachments[0] != nil {
 			a := c.AudioAttachments[0]
-			m.Kind, m.Mime, m.Seconds = "voice", "audio/mp4", uint32((a.PlayableDurationMS+999)/1000)
-			return m, a.AttachmentCDNURL
+			m.Kind, m.Seconds = "voice", uint32((a.PlayableDurationMS+999)/1000)
+			return m, []file{{"voice", "audio/mp4", a.AttachmentCDNURL}}
 		}
 	case *slidetypes.MessageContentAnimatedMedia:
 		if len(c.AnimatedMedia) > 0 && c.AnimatedMedia[0] != nil {
 			a := c.AnimatedMedia[0]
-			m.Kind, m.Mime = "image", "image/webp"
+			m.Kind = "image"
 			if a.IsSticker {
 				m.Kind = "sticker"
 			}
-			return m, a.AttachmentWebpURL
+			return m, []file{{m.Kind, "image/webp", a.AttachmentWebpURL}}
 		}
 	case *slidetypes.MessageContentSticker:
-		m.Kind, m.Mime, m.Text = "sticker", "image/jpeg", c.AltText
-		return m, c.PreviewURL
+		m.Kind, m.Text = "sticker", c.AltText
+		return m, []file{{"sticker", "image/jpeg", c.PreviewURL}}
 	case *slidetypes.MessageContentRavenImage, *slidetypes.MessageContentRavenVideo:
 		// View-once and replayable photos and videos stay in Instagram, which counts the views.
 		m.Kind, m.Text = "other", "Photo or video to view in Instagram"
@@ -303,14 +321,26 @@ func describe(msg *slidetypes.Message, threadID string, self int64) (message, st
 		// A shared post, reel, story or link.
 		m.Kind, m.Text = "other", xmaText(c)
 	}
-	return m, ""
+	return m, nil
 }
 
-func first(atts []*slidetypes.Attachment) *slidetypes.Attachment {
-	if len(atts) == 0 {
-		return nil
+// files are the photos and videos of a message, kind for a message of only one sort.
+func files(m message, atts []*slidetypes.Attachment, kind string) (message, []file) {
+	var out []file
+	for _, a := range atts {
+		if a == nil {
+			continue
+		}
+		f := file{"image", "image/jpeg", cdn(a)}
+		if kind == "video" || (kind == "" && (a.DashManifest != "" || strings.Contains(strings.ToLower(a.Typename), "video"))) {
+			f.kind, f.mime = "video", "video/mp4"
+		}
+		out = append(out, f)
 	}
-	return atts[0]
+	if len(out) > 0 {
+		m.Kind = out[0].kind
+	}
+	return m, out
 }
 
 func cdn(a *slidetypes.Attachment) string {
@@ -375,6 +405,9 @@ func (b *Bridge) onThread(t *slidetypes.ThreadInfo) {
 
 func chatOf(t *slidetypes.ThreadInfo) chat {
 	c := chat{ID: t.ID, Group: t.IsGroup || len(t.Users) > 1, LastMs: t.LastActivityTimestampMS.UnixMilli(), Unread: -1}
+	if t.ThreadKey != 0 {
+		c.ServerID = strconv.FormatInt(t.ThreadKey, 10)
+	}
 	if c.Group {
 		c.Name = t.ThreadTitle
 	} else if len(t.Users) == 1 && t.Users[0] != nil {
@@ -422,7 +455,11 @@ var download = func(ctx context.Context, url, mime string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		return nil, errExpired
+	default:
 		return nil, fmt.Errorf("media: HTTP %d", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, maxMedia+1))
@@ -436,15 +473,7 @@ func (b *Bridge) fetchMedia(m message, url string) {
 	out := media{ID: m.ID, Chat: m.Chat}
 	data, err := download(ctx, url, m.Mime)
 	if err == nil {
-		// Message ids come off the network, so the name is cleaned.
-		name := strings.Map(func(r rune) rune {
-			if r == '/' || r == '\\' || r == '.' {
-				return '_'
-			}
-			return r
-		}, m.ID) + extension(m.Mime)
-		out.Path = filepath.Join(b.mediaDir, name)
-		err = os.WriteFile(out.Path, data, 0o600)
+		out.Path, err = b.saveMedia(m.ID, m.Mime, data)
 	}
 	if err != nil {
 		out.Path, out.Error = "", err.Error()

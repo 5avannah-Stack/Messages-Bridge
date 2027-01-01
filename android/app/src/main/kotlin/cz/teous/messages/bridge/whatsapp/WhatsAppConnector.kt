@@ -136,6 +136,9 @@ class WhatsAppConnector(private val dir: File, private val sink: ConnectorSink) 
     override fun react(chatId: String, message: Message, emoji: String, remove: Boolean) =
         go.react(chatId, if (message.fromMe) "" else message.senderId ?: chatId, message.id, if (remove) "" else emoji)
 
+    override fun fetchMedia(message: Message, source: String): File =
+        GoEvents.fetch { go.fetchMedia(message.chatId, message.id, message.mime.orEmpty(), source) }
+
     override fun markRead(chatId: String, message: Message) {
         if (message.fromMe) return
         val sender = if (chatId.endsWith("@g.us")) message.senderId ?: "" else ""
@@ -153,7 +156,7 @@ class WhatsAppConnector(private val dir: File, private val sink: ConnectorSink) 
             "qr" -> loginId?.let { sink.login(qrStep(it, json.getString("code"), json.optLong("timeoutMs"))) }
             "qr_done" -> failLogin(json.optString("result"))
             "chat" -> sink.chat(WhatsAppEvents.chat(json))
-            "message" -> sink.message(WhatsAppEvents.message(json))
+            "message" -> sink.message(WhatsAppEvents.message(json), GoEvents.source(json))
             "reaction" -> sink.reaction(json.getString("chat"), json.getString("id"), GoEvents.reaction(json))
             "media" -> sink.media(json.getString("chat"), json.getString("id"), (json.opt("path") as? String)?.let(::File))
             "read" -> sink.readElsewhere(json.getString("chat"), json.getString("id"))

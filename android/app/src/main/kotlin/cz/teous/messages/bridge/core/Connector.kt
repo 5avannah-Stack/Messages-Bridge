@@ -38,11 +38,20 @@ interface Connector {
     /** Gives [message] the person's reaction [emoji] in place of any before it, or with [remove] takes that one back. */
     fun react(chatId: String, message: Message, emoji: String, remove: Boolean)
 
+    /**
+     * Fetches the media of [message], which came without it, by the source it came with. Blocks while it does, and throws
+     * [MediaGone] when nobody has it any more.
+     */
+    fun fetchMedia(message: Message, source: String): File
+
     /** Read receipts for [message] and everything before it in [chatId]. */
     fun markRead(chatId: String, message: Message)
 
     fun close()
 }
+
+/** A message's media is on no server and no device any more. */
+class MediaGone : Exception("media gone")
 
 /** A message on its way out; [file] is the bridge's own copy of the media. */
 data class Outgoing(
@@ -65,8 +74,11 @@ interface ConnectorSink {
     /** A chat's details. Empty fields keep what's stored; unread < 0 keeps the stored count. */
     fun chat(chat: Chat)
 
-    /** A message, live or from history. Repeats are ignored. */
-    fun message(message: Message)
+    /**
+     * A message, live or from history. Repeats are ignored. [source] is what the network takes to fetch its media later
+     * ([Connector.fetchMedia]); null when it has none.
+     */
+    fun message(message: Message, source: String? = null)
 
     /** Someone reacted to a message; an empty emoji takes theirs back. */
     fun reaction(chatId: String, messageId: String, reaction: Reaction)
