@@ -184,13 +184,29 @@ func TestWhatAChatIsStaysWhenNewsLeavesItOut(t *testing.T) {
 	}
 }
 
+func TestALinksCardStaysWithItsText(t *testing.T) {
+	e := newEnv(t, true)
+	n := e.net()
+	n.event("message", map[string]any{"id": "M1", "chat": testChat, "sender": testChat, "timestamp": 1000, "kind": "text", "text": "see https://example.invalid/a",
+		"link": map[string]any{"url": "https://example.invalid/a", "title": "A page", "text": "About it", "image": "AQID"}})
+	m, err := e.hub.Message("whatsapp", testChat, "M1")
+	must(t, err)
+	if m.Link == nil || m.Link.Title != "A page" || string(m.Link.Image) != "" {
+		t.Fatalf("link = %+v", m.Link)
+	}
+	n.event("edited", map[string]any{"chat": testChat, "id": "M1", "text": "never mind", "timestamp": 2000})
+	if m, err = e.hub.Message("whatsapp", testChat, "M1"); err != nil || m.Link != nil {
+		t.Fatalf("after an edit: %+v, %v", m, err)
+	}
+}
+
 // The store ConTacts' helper has today opens with what it holds.
 func TestAStoreOfProtocol3(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "standby.db")
 	s, err := OpenStore(path)
 	must(t, err)
 	must(t, s.PutChat(Chat{Network: "whatsapp", ID: testChat, Name: "Test Person"}, nil))
-	for _, q := range []string{"ALTER TABLE chat DROP COLUMN handle", "ALTER TABLE chat DROP COLUMN server_id", "ALTER TABLE chat DROP COLUMN preview_kind", "DROP TABLE event"} {
+	for _, q := range []string{"ALTER TABLE chat DROP COLUMN handle", "ALTER TABLE chat DROP COLUMN server_id", "ALTER TABLE chat DROP COLUMN preview_kind", "ALTER TABLE message DROP COLUMN link", "DROP TABLE event"} {
 		if _, err := s.db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

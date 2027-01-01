@@ -48,7 +48,7 @@ isn't JSON is answered with `"id": null` and `bad_request`; an unknown method wi
 
 | Method | Params | Result |
 |---|---|---|
-| `info` | | `{"version": "0.5.0", "protocol": 4, "networks": ["whatsapp", "signal"]}`, on a phone with `"instagram"` |
+| `info` | | `{"version": "0.6.0", "protocol": 4, "networks": ["whatsapp", "signal"]}`, on a phone with `"instagram"` |
 | `accounts` | | `[Account]`, one per network, linked or not |
 | `startLogin` | `{network, phone, cookies}` | `LoginStep`. With neither `phone` nor `cookies` it is a QR code, or for Instagram the page to log in on. `phone`, the account's own number as international digits, asks WhatsApp for a code to type into WhatsApp on that phone. `cookies`, an object of names and values from Instagram's page, signs in to Instagram and answers once that is done. `unsupported` for a network without that way |
 | `cancelLogin` | `{network}` | `null` |
@@ -87,10 +87,11 @@ LoginStep {network, type: "qr" | "code" | "cookies" | "complete" | "failed", qr,
 Chat      {network, id, name, group, phone, handle, serverId, lastMs, unread, endToEnd, preview, previewFromMe,
            previewKind, seenMs, seenBy}
 Message   {network, chat, id, sender, senderName, senderPhone, fromMe, timestamp, kind, text, replyTo, history,
-           localId, mime, fileName, size, seconds, media, reactions, edited, deleted}
+           localId, mime, fileName, size, seconds, media, reactions, edited, deleted, link}
           kind: "text" | "image" | "video" | "audio" | "voice" | "file" | "sticker" | "other"
           media: "" | "ready" | "away" | "gone"
 Reaction  {sender, senderName, fromMe, emoji, timestamp}
+Link      {url, title, text, image}, or null
 ```
 
 Phone numbers (`Account.phone`, `Chat.phone`, `Message.senderPhone`) are international digits without `+`, as the
@@ -111,6 +112,9 @@ With `cookies`, the person logs in on `page.url` in the app's own web view. Once
 regular expression, the app reads the cookies named there and passes them to `startLogin`.
 
 `Message.edited` is when its text was last changed, in ms, or 0. A `deleted` one keeps only its sender and time.
+
+`Message.link` is the card the sender's app made for an address in the text, so showing it asks no website. `image` is a small
+JPEG in base64, from WhatsApp alone: Signal's is a file of its own, which isn't fetched. An edit takes the card away.
 
 `Chat.seenMs` is how far someone else has read the person's messages, as a message's time, and 0 while nobody has.
 `Chat.seenBy` names who has read the newest of those, where a name is known.

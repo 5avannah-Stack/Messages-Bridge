@@ -13,7 +13,7 @@ import (
 
 // Version is the helper's version; Protocol the line protocol's (docs/DESKTOP.md).
 const (
-	Version  = "0.5.0"
+	Version  = "0.6.0"
 	Protocol = 4
 )
 
@@ -132,6 +132,9 @@ type Message struct {
 	// Changed is what a messageChanged event is about, one of the values below; nothing else says it.
 	Changed string `json:"changed,omitempty"`
 
+	// Link is the card the sender's app made for an address in the text, or null.
+	Link *Link `json:"link"`
+
 	// Where its media is, and what the network takes to fetch it; neither leaves the helper.
 	path, source string
 }
@@ -154,6 +157,14 @@ const (
 	MediaAway  = "away" // the "media" method fetches it
 	MediaGone  = "gone"
 )
+
+// Link is a web page as the sender's app showed it. Image is a small JPEG, "" without one.
+type Link struct {
+	URL   string `json:"url"`
+	Title string `json:"title"`
+	Text  string `json:"text"`
+	Image []byte `json:"image"`
+}
 
 // Reaction is one person's, their only one on a message. An empty Emoji takes it back, and isn't listed.
 type Reaction struct {

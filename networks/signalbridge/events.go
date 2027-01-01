@@ -90,6 +90,16 @@ type message struct {
 	ReplyTo     string `json:"replyTo,omitempty"`
 	// What people had given it already, for a message from history.
 	Reactions []reaction `json:"reactions,omitempty"`
+	Link      *link      `json:"link,omitempty"`
+}
+
+// link is the card the sender's own app made for an address in the text, so showing it asks nobody. Image is a small JPEG,
+// where the network sends one along.
+type link struct {
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+	Text  string `json:"text,omitempty"`
+	Image []byte `json:"image,omitempty"`
 }
 
 // reaction is one person's reaction to the message ID, their only one: a new one replaces it, and an empty Emoji means
@@ -331,6 +341,7 @@ func describe(sender uuid.UUID, chatID string, dm *signalpb.DataMessage) []messa
 	if len(atts) == 0 {
 		switch {
 		case base.Text != "":
+			base.Link = linkOf(dm)
 			return []message{base}
 		case dm.GetContact() != nil:
 			base.Kind, base.Text = "other", "Contact"
@@ -357,6 +368,16 @@ func describe(sender uuid.UUID, chatID string, dm *signalpb.DataMessage) []messa
 		out = append(out, m)
 	}
 	return out
+}
+
+// linkOf is the message's first preview. Its picture is a file of its own on Signal's servers and isn't fetched.
+func linkOf(dm *signalpb.DataMessage) *link {
+	for _, p := range dm.GetPreview() {
+		if p.GetTitle() != "" && (strings.HasPrefix(p.GetUrl(), "https://") || strings.HasPrefix(p.GetUrl(), "http://")) {
+			return &link{URL: p.GetUrl(), Title: p.GetTitle(), Text: p.GetDescription()}
+		}
+	}
+	return nil
 }
 
 // attachments lists a message's files, the long text first as Signal sends it, and a sticker as its image.

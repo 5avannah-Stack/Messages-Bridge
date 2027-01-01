@@ -2,6 +2,7 @@ package standby
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -81,6 +82,7 @@ func OpenStore(path string) (*Store, error) {
 		{"message", []string{"source TEXT NOT NULL DEFAULT ''", "mime TEXT NOT NULL DEFAULT ''", "file_name TEXT NOT NULL DEFAULT ''", "size INTEGER NOT NULL DEFAULT 0",
 			"seconds INTEGER NOT NULL DEFAULT 0", "media TEXT NOT NULL DEFAULT ''", "path TEXT NOT NULL DEFAULT ''"}},
 		{"message", []string{"edited_ms INTEGER NOT NULL DEFAULT 0", "deleted INTEGER NOT NULL DEFAULT 0"}},
+		{"message", []string{"link TEXT NOT NULL DEFAULT ''"}},
 		{"chat", []string{"handle TEXT NOT NULL DEFAULT ''", "server_id TEXT NOT NULL DEFAULT ''", "preview_kind TEXT NOT NULL DEFAULT ''"}},
 	} {
 		if err := addColumns(db, add.table, add.columns); err != nil {
@@ -256,7 +258,8 @@ func (c change) fits(m Message, group bool) bool {
 // with is m after c.
 func (c change) with(m Message) Message {
 	if !c.deleted {
-		m.Text, m.Edited = c.text, c.atMs
+		// The card was for the text before.
+		m.Text, m.Edited, m.Link = c.text, c.atMs, nil
 		return m
 	}
 	return Message{Network: m.Network, Chat: m.Chat, ID: m.ID, Sender: m.Sender, SenderName: m.SenderName, SenderPhone: m.SenderPhone,
@@ -296,8 +299,8 @@ func (s *Store) Change(network string, c change) (ids, files []string, err error
 		}
 		now := c.with(m)
 		if _, err := tx.Exec(`UPDATE message SET text = ?, edited_ms = ?, deleted = ?, kind = ?, reply_to = ?, mime = ?, file_name = ?, size = ?, seconds = ?, media = ?,
-			path = ?, source = ? WHERE network = ? AND chat = ? AND id = ?`, now.Text, now.Edited, now.Deleted, now.Kind, now.ReplyTo, now.Mime, now.FileName, now.Size,
-			now.Seconds, now.Media, now.path, now.source, network, c.chat, m.ID); err != nil {
+			path = ?, source = ?, link = ? WHERE network = ? AND chat = ? AND id = ?`, now.Text, now.Edited, now.Deleted, now.Kind, now.ReplyTo, now.Mime, now.FileName, now.Size,
+			now.Seconds, now.Media, now.path, now.source, now.Link.column(), network, c.chat, m.ID); err != nil {
 			return nil, nil, err
 		}
 		if now.Deleted {
@@ -391,10 +394,10 @@ func (s *Store) PutMessage(m Message) (bool, error) {
 		return false, err
 	}
 	res, err := tx.Exec(`INSERT OR IGNORE INTO message (network, chat, id, sender, sender_name, sender_phone, from_me,
-		time_ms, kind, text, reply_to, history, local_id, mime, file_name, size, seconds, media, path, source, edited_ms, deleted)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		time_ms, kind, text, reply_to, history, local_id, mime, file_name, size, seconds, media, path, source, edited_ms, deleted, link)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Network, m.Chat, m.ID, m.Sender, m.SenderName, m.SenderPhone, m.FromMe, m.Timestamp, m.Kind, m.Text,
-		m.ReplyTo, m.History, m.LocalID, m.Mime, m.FileName, m.Size, m.Seconds, m.Media, m.path, m.source, m.Edited, m.Deleted)
+		m.ReplyTo, m.History, m.LocalID, m.Mime, m.FileName, m.Size, m.Seconds, m.Media, m.path, m.source, m.Edited, m.Deleted, m.Link.column())
 	if err != nil {
 		return false, err
 	}
@@ -427,7 +430,7 @@ func (s *Store) PutMessage(m Message) (bool, error) {
 }
 
 const messageColumns = `network, chat, id, sender, sender_name, sender_phone, from_me, time_ms, kind, text, reply_to,
-	history, local_id, mime, file_name, size, seconds, media, path, source, edited_ms, deleted`
+	history, local_id, mime, file_name, size, seconds, media, path, source, edited_ms, deleted, link`
 
 func (s *Store) Message(network, chat, id string) (Message, bool, error) {
 	rows, err := s.db.Query(`SELECT `+messageColumns+` FROM message WHERE network = ? AND chat = ? AND id = ?`,
@@ -467,15 +470,33 @@ func (s *Store) History(network, chat string, beforeMs int64, beforeID string, l
 	return msgs, false, nil
 }
 
+// column is how a message's row keeps its link: as JSON, "" without one.
+func (l *Link) column() string {
+	if l == nil {
+		return ""
+	}
+	data, err := json.Marshal(l)
+	if err != nil {
+		panic(err) // strings and bytes always marshal
+	}
+	return string(data)
+}
+
 func scanMessages(rows *sql.Rows) ([]Message, error) {
 	defer rows.Close()
 	msgs := []Message{}
 	for rows.Next() {
 		var m Message
+		var link string
 		if err := rows.Scan(&m.Network, &m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.SenderPhone, &m.FromMe,
 			&m.Timestamp, &m.Kind, &m.Text, &m.ReplyTo, &m.History, &m.LocalID, &m.Mime, &m.FileName, &m.Size, &m.Seconds,
-			&m.Media, &m.path, &m.source, &m.Edited, &m.Deleted); err != nil {
+			&m.Media, &m.path, &m.source, &m.Edited, &m.Deleted, &link); err != nil {
 			return nil, err
+		}
+		if link != "" {
+			if err := json.Unmarshal([]byte(link), &m.Link); err != nil {
+				return nil, fmt.Errorf("a message's link: %w", err)
+			}
 		}
 		msgs = append(msgs, m)
 	}

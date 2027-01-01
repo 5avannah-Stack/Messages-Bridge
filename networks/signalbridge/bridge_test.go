@@ -308,6 +308,11 @@ func TestSkipsWhatThisVersionDoesNotShow(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
+	page := describe(sender, friend.String(), &signalpb.DataMessage{Timestamp: proto.Uint64(1), Body: proto.String("see https://example.invalid/a"),
+		Preview: []*signalpb.Preview{{Url: proto.String("https://example.invalid/a"), Title: proto.String("A page")}}})
+	if len(page) != 1 || page[0].Link == nil || page[0].Link.Title != "A page" {
+		t.Fatalf("link = %+v", page)
+	}
 	poll := describe(sender, friend.String(), &signalpb.DataMessage{Timestamp: proto.Uint64(1), PollCreate: &signalpb.DataMessage_PollCreate{Question: proto.String("Synthetic?")}})
 	if len(poll) != 1 || poll[0].Kind != "other" || poll[0].Text != "Poll: Synthetic?" {
 		t.Fatalf("poll %+v", poll)
