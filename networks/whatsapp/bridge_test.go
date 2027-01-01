@@ -18,9 +18,12 @@ import (
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waMmsRetry"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"go.mau.fi/whatsmeow/util/gcmutil"
+	"go.mau.fi/whatsmeow/util/hkdfutil"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -391,6 +394,52 @@ func TestHistorySyncBringsChatsAndMessages(t *testing.T) {
 	r.nextOf(t, "chat", &g)
 	if g.Name != "Synthetic group" || !g.Group {
 		t.Fatalf("group = %+v", g)
+	}
+}
+
+// A photo from before is fetched when it's wanted, from what its message said. WhatsApp's servers drop files after some
+// weeks; the person's phone then puts it back.
+func TestOldMediaIsFetchedWhenWanted(t *testing.T) {
+	b, r, dir := open(t)
+	pairOffline(t, b)
+	key := make([]byte, 32)
+	photo := incoming("OLD1", group, friend, &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Mimetype: proto.String("image/jpeg"), DirectPath: proto.String("/old"), MediaKey: key, JPEGThumbnail: []byte("synthetic thumbnail")}})
+	b.onMessage(photo, true)
+	var m message
+	r.nextOf(t, "message", &m)
+	if m.Media || m.Source == "" {
+		t.Fatalf("history photo = %+v", m)
+	}
+	b.download = func(_ context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error) {
+		if msg.GetDirectPath() == "/old" {
+			return nil, whatsmeow.ErrMediaDownloadFailedWith410
+		}
+		return []byte("from " + msg.GetDirectPath()), nil
+	}
+	answer := func(result waMmsRetry.MediaRetryNotification_ResultType) {
+		b.requestMedia = func(_ context.Context, info *types.MessageInfo, _ []byte) error {
+			if info.ID != "OLD1" || info.Chat != group || info.Sender != friend || !info.IsGroup {
+				t.Errorf("asked the phone for %+v", info)
+			}
+			plain, err := proto.Marshal(&waMmsRetry.MediaRetryNotification{StanzaID: proto.String("OLD1"), DirectPath: proto.String("/new"), Result: &result})
+			if err != nil {
+				return err
+			}
+			iv := make([]byte, 12)
+			sealed, err := gcmutil.Encrypt(hkdfutil.SHA256(key, nil, []byte("WhatsApp Media Retry Notification"), 32), iv, plain, []byte("OLD1"))
+			b.handle(&events.MediaRetry{MessageID: "OLD1", Ciphertext: sealed, IV: iv})
+			return err
+		}
+	}
+	answer(waMmsRetry.MediaRetryNotification_SUCCESS)
+	path, err := b.FetchMedia(m.Chat, m.ID, m.Mime, m.Source)
+	if data, _ := os.ReadFile(path); err != nil || string(data) != "from /new" || path != filepath.Join(dir, "media", "OLD1.jpg") {
+		t.Fatalf("fetched %q %q: %v", path, data, err)
+	}
+	answer(waMmsRetry.MediaRetryNotification_NOT_FOUND)
+	if _, err := b.FetchMedia(m.Chat, m.ID, m.Mime, m.Source); !errors.Is(err, ErrMediaGone) {
+		t.Fatalf("the phone doesn't have it either: %v", err)
 	}
 }
 

@@ -21,7 +21,7 @@ import cz.teous.messages.bridge.contract.ServerNetwork;
  * network that can't do it UnsupportedOperationException. Calls may block on the network: never on the main thread.
  */
 interface IBridge {
-    const int VERSION = 6;
+    const int VERSION = 7;
 
     BridgeInfo info();
     NetworkInfo[] networks();
@@ -45,7 +45,7 @@ interface IBridge {
     String send(in SendRequest request);
     /** Marks the chat read up to messageId, here and, when the network allows it, for the other side. */
     void markRead(String network, String chatId, String messageId);
-    /** The message's media, read-only, once its mediaState is READY. */
+    /** The message's media, read-only, once its mediaState is READY; while it's AWAY this fetches it first and blocks for that. */
     ParcelFileDescriptor openMedia(String network, String chatId, String messageId);
 
     /** The one listener, or null to clear it. A listener that dies is cleared. */

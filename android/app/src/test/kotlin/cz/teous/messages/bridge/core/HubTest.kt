@@ -213,6 +213,29 @@ class HubTest {
         assertEquals(SendResult.FAILED, sendResult(hub, "local-2")?.state)
     }
 
+    @Test
+    fun anOldPhotoIsFetchedWhenItsOpened() {
+        val hub = hub()
+        fun photo(id: String) = message(id, 1_000, history = true).apply { kind = Message.KIND_IMAGE; mediaState = Message.MEDIA_AWAY }
+        fun state(id: String) = hub.message(FakeConnector.ID, CHAT, id)?.mediaState
+        fake.sink.message(photo("old"), "where")
+        fake.sink.message(photo("lost"), "nowhere")
+        fake.files["where"] = "a photo"
+        repeat(2) {
+            val text = ParcelFileDescriptor.AutoCloseInputStream(hub.openMedia(FakeConnector.ID, CHAT, "old")).use { it.readBytes().decodeToString() }
+            assertEquals("a photo", text)
+        }
+        assertEquals("once, connected first", listOf("connect", "fetch where"), fake.calls.toList())
+        assertEquals(Message.MEDIA_READY, state("old"))
+        assertThrows(IllegalStateException::class.java) { hub.openMedia(FakeConnector.ID, CHAT, "lost") }
+        assertEquals(Message.MEDIA_FAILED, state("lost"))
+
+        // A live one whose download failed can be asked for again.
+        fake.sink.message(photo("live").apply { mediaState = Message.MEDIA_PENDING }, "where")
+        fake.sink.media(CHAT, "live", null)
+        assertEquals(Message.MEDIA_AWAY, state("live"))
+    }
+
     private fun sendResult(hub: Hub, localId: String) = hub.events(0, 500).firstOrNull { it.type == Event.TYPE_SEND && it.send?.localId == localId }?.send
 
     @Test(expected = IllegalArgumentException::class)

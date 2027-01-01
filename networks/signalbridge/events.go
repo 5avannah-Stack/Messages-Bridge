@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -65,7 +63,8 @@ type chat struct {
 }
 
 // message's Kind is "text", "image", "video", "audio", "voice", "file", "sticker" or "other". Live media arrives
-// later as a "media" event with the same ID; history media isn't downloaded (Media is false).
+// later as a "media" event with the same ID. History media isn't downloaded (Media is false): Source is what FetchMedia
+// takes to fetch it once it's wanted.
 type message struct {
 	ID          string `json:"id"`
 	Chat        string `json:"chat"`
@@ -81,6 +80,7 @@ type message struct {
 	Size        uint64 `json:"size,omitempty"`
 	Seconds     uint32 `json:"seconds,omitempty"`
 	Media       bool   `json:"media"`
+	Source      string `json:"source,omitempty"`
 	History     bool   `json:"history"`
 	ReplyTo     string `json:"replyTo,omitempty"`
 	// What people had given it already, for a message from history.
@@ -116,8 +116,8 @@ const longText = "text/x-signal-plain"
 
 // download, contact and groupTitle reach Signal's servers (or signalmeow's caches of them); tests replace them.
 var (
-	download = func(ctx context.Context, a *signalpb.AttachmentPointer) ([]byte, error) {
-		return signalmeow.DownloadAttachmentWithPointer(ctx, a, nil, nil)
+	download = func(ctx context.Context, a *signalpb.AttachmentPointer, plainHash []byte) ([]byte, error) {
+		return signalmeow.DownloadAttachmentWithPointer(ctx, a, plainHash, nil)
 	}
 	contact = func(ctx context.Context, cli *signalmeow.Client, aci uuid.UUID) (*types.Recipient, error) {
 		return cli.ContactByACI(ctx, aci)
@@ -194,6 +194,7 @@ func (b *Bridge) onMessage(cli *signalmeow.Client, info events.MessageInfo, dm *
 			att = nil
 		}
 		m.Media = att != nil
+		m.Source = sourceOf(att, nil)
 		b.emit("message", m)
 		if m.Media {
 			go b.fetchMedia(m, att)
@@ -353,22 +354,14 @@ func digits(e164 string) string { return strings.TrimPrefix(e164, "+") }
 func fetch(a *signalpb.AttachmentPointer) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	return download(ctx, a)
+	return download(ctx, a, nil)
 }
 
 func (b *Bridge) fetchMedia(m message, a *signalpb.AttachmentPointer) {
 	out := media{ID: m.ID, Chat: m.Chat}
 	data, err := fetch(a)
 	if err == nil {
-		// Ids hold a UUID, | and digits; the name is cleaned anyway since part of it comes off the network.
-		name := strings.Map(func(r rune) rune {
-			if r == '/' || r == '\\' || r == '.' || r == '|' {
-				return '_'
-			}
-			return r
-		}, m.ID) + extension(m.Mime)
-		out.Path = filepath.Join(b.mediaDir, name)
-		err = os.WriteFile(out.Path, data, 0o600)
+		out.Path, err = b.saveMedia(m.ID, m.Mime, data)
 	}
 	if err != nil {
 		out.Path, out.Error = "", err.Error()

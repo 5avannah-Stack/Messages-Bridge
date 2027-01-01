@@ -63,6 +63,9 @@ type params struct {
 	Text      string `json:"text"`
 	LocalID   string `json:"localId"`
 	MessageID string `json:"messageId"`
+	ReplyTo   string `json:"replyTo"`
+	Emoji     string `json:"emoji"`
+	File      *File  `json:"file"`
 }
 
 type Info struct {
@@ -160,7 +163,11 @@ func (s *Server) call(hub *Hub, method string, raw json.RawMessage) (any, error)
 	case "history":
 		return hub.History(p.Network, p.Chat, p.BeforeMs, p.BeforeID, p.Limit)
 	case "send":
-		return nil, hub.Send(p.Network, p.Chat, p.Text, p.LocalID)
+		return nil, hub.Send(p.Network, p.Chat, Draft{Text: p.Text, LocalID: p.LocalID, ReplyTo: p.ReplyTo, File: p.File})
+	case "react":
+		return nil, hub.React(p.Network, p.Chat, p.MessageID, p.Emoji)
+	case "media":
+		return hub.Media(p.Network, p.Chat, p.MessageID)
 	case "markRead":
 		return nil, hub.MarkRead(p.Network, p.Chat, p.MessageID)
 	}

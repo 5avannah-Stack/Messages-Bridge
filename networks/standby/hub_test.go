@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -116,7 +117,7 @@ func TestLoginFails(t *testing.T) {
 
 func TestSend(t *testing.T) {
 	e := newEnv(t, true)
-	if err := e.hub.Send("whatsapp", testChat, "hello", "local-1"); err != nil {
+	if err := e.hub.Send("whatsapp", testChat, Draft{Text: "hello", LocalID: "local-1"}); err != nil {
 		t.Fatal(err)
 	}
 	e.waitFor("send event", func() bool { return len(e.rec.all("send")) == 1 })
@@ -139,15 +140,15 @@ func TestSend(t *testing.T) {
 	if c := chats[0].(Chat); c.ID != testChat || c.LastMs != msgs[0].(Message).Timestamp || c.Preview != "hello" || !c.PreviewFromMe {
 		t.Fatalf("chat after send = %+v", c)
 	}
-	if err := e.hub.Send("whatsapp", testChat, "again", "local-1"); code(err) != CodeBadRequest {
+	if err := e.hub.Send("whatsapp", testChat, Draft{Text: "again", LocalID: "local-1"}); code(err) != CodeBadRequest {
 		t.Fatalf("reused localId: %v", err)
 	}
 	for _, bad := range [][3]string{{"", "x", "l"}, {testChat, "", "l"}, {testChat, "x", ""}} {
-		if err := e.hub.Send("whatsapp", bad[0], bad[1], bad[2]); code(err) != CodeBadRequest {
+		if err := e.hub.Send("whatsapp", bad[0], Draft{Text: bad[1], LocalID: bad[2]}); code(err) != CodeBadRequest {
 			t.Fatalf("send %q: %v", bad, err)
 		}
 	}
-	if err := e.hub.Send("instagram", testChat, "x", "l"); code(err) != CodeUnknownNetwork {
+	if err := e.hub.Send("instagram", testChat, Draft{Text: "x", LocalID: "l"}); code(err) != CodeUnknownNetwork {
 		t.Fatalf("unknown network: %v", err)
 	}
 }
@@ -156,7 +157,7 @@ func TestSendOffline(t *testing.T) {
 	e := newEnv(t, true)
 	e.net().connectErr = errOffline
 	e.hub.sendWait = 300 * time.Millisecond
-	if err := e.hub.Send("whatsapp", testChat, "hello", "local-1"); err != nil {
+	if err := e.hub.Send("whatsapp", testChat, Draft{Text: "hello", LocalID: "local-1"}); err != nil {
 		t.Fatal(err)
 	}
 	e.waitFor("send event", func() bool { return len(e.rec.all("send")) == 1 })
@@ -170,7 +171,7 @@ func TestSendOffline(t *testing.T) {
 
 func TestSendNotLoggedIn(t *testing.T) {
 	e := newEnv(t, false)
-	if err := e.hub.Send("whatsapp", testChat, "hello", "local-1"); code(err) != CodeNotLoggedIn {
+	if err := e.hub.Send("whatsapp", testChat, Draft{Text: "hello", LocalID: "local-1"}); code(err) != CodeNotLoggedIn {
 		t.Fatalf("send: %v", err)
 	}
 	if err := e.hub.Connect("whatsapp"); code(err) != CodeNotLoggedIn {
@@ -189,6 +190,109 @@ func TestInterruptedSend(t *testing.T) {
 	sends := e.rec.all("send")
 	if len(sends) != 1 || sends[0].(SendResult) != (SendResult{LocalID: "local-9", Network: "whatsapp", Chat: testChat, Error: "interrupted"}) {
 		t.Fatalf("send events = %+v", sends)
+	}
+}
+
+// A chat through this computer has what one through the server has: what people give a message, answers, and files both
+// ways.
+func TestReactions(t *testing.T) {
+	e := newEnv(t, true)
+	n := e.net()
+	n.event("reaction", map[string]any{"id": "M1", "chat": testChat, "sender": "early", "emoji": "🎉", "timestamp": 900})
+	n.event("message", map[string]any{"id": "M1", "chat": testChat, "sender": testChat, "pushName": "Test Person", "timestamp": 1000, "kind": "text", "text": "hi",
+		"reactions": []map[string]any{{"sender": testChat, "emoji": "👍", "timestamp": 1100}}})
+	if m := e.rec.all("message")[0].(Message); len(m.Reactions) != 2 || m.Reactions[1].SenderName != "Test Person" {
+		t.Fatalf("reactions with the message = %+v", m.Reactions)
+	}
+	n.event("reaction", map[string]any{"id": "M1", "chat": testChat, "sender": testChat, "emoji": "", "timestamp": 1200})
+	n.event("reaction", map[string]any{"id": "M1", "chat": testChat, "sender": testChat, "emoji": "👍", "timestamp": 1100}) // an older copy
+	changed := e.rec.all("messageChanged")
+	if len(changed) != 1 || len(changed[0].(Message).Reactions) != 1 {
+		t.Fatalf("after one was taken back: %+v", changed)
+	}
+
+	if err := e.hub.React("whatsapp", testChat, "M1", "❤️"); err != nil {
+		t.Fatal(err)
+	}
+	changed = e.rec.all("messageChanged")
+	if last := changed[len(changed)-1].(Message).Reactions; len(last) != 2 || !last[1].FromMe || last[1].Emoji != "❤️" {
+		t.Fatalf("own reaction = %+v", last)
+	}
+	e.clock.advance(time.Second)
+	if err := e.hub.React("whatsapp", testChat, "M1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"M1 ❤️", "M1 -❤️"}; !slices.Equal(n.reacted, want) {
+		t.Fatalf("the network got %q", n.reacted)
+	}
+	if m, _, _ := e.store.Message("whatsapp", testChat, "M1"); len(m.Reactions) != 1 {
+		t.Fatalf("own one taken back: %+v", m.Reactions)
+	}
+	n.reactErr = errOffline
+	before := len(e.rec.all("messageChanged"))
+	if err := e.hub.React("whatsapp", testChat, "M1", "👍"); err == nil || len(e.rec.all("messageChanged")) != before {
+		t.Fatalf("a refused reaction: %v", err)
+	}
+}
+
+func TestMedia(t *testing.T) {
+	e := newEnv(t, true)
+	n := e.net()
+	n.event("message", map[string]any{"id": "P1", "chat": testChat, "sender": testChat, "timestamp": 1000, "kind": "image", "mime": "image/jpeg", "history": true, "source": "where"})
+	n.event("message", map[string]any{"id": "P2", "chat": testChat, "sender": testChat, "timestamp": 1001, "kind": "image", "history": true})
+	if got := e.rec.all("message"); got[0].(Message).Media != MediaAway || got[1].(Message).Media != MediaGone {
+		t.Fatalf("media = %+v", got)
+	}
+	n.media = filepath.Join(e.dir, "P1.jpg")
+	must(t, os.WriteFile(n.media, []byte("synthetic"), 0o600))
+	for range 2 {
+		f, err := e.hub.Media("whatsapp", testChat, "P1")
+		if err != nil || f != (MediaFile{Path: n.media, Mime: "image/jpeg"}) {
+			t.Fatalf("media = %+v, %v", f, err)
+		}
+	}
+	if !slices.Equal(n.fetched, []string{"where"}) {
+		t.Fatalf("fetched %q, want once", n.fetched)
+	}
+	if changed := e.rec.all("messageChanged"); len(changed) != 1 || changed[0].(Message).Media != MediaReady {
+		t.Fatalf("changed = %+v", changed)
+	}
+	if _, err := e.hub.Media("whatsapp", testChat, "P2"); code(err) != CodeGone {
+		t.Fatalf("no source: %v", err)
+	}
+	// A later copy of the message can say where its file is.
+	n.event("message", map[string]any{"id": "P2", "chat": testChat, "sender": testChat, "timestamp": 1001, "kind": "image", "history": true, "source": "lost"})
+	n.fetchErr = ErrGone
+	if _, err := e.hub.Media("whatsapp", testChat, "P2"); code(err) != CodeGone || len(n.fetched) != 2 {
+		t.Fatalf("lost: %v, %q", err, n.fetched)
+	}
+}
+
+func TestSendFileAndAnswer(t *testing.T) {
+	e := newEnv(t, true)
+	n := e.net()
+	n.event("message", map[string]any{"id": "M1", "chat": testChat, "sender": testChat, "timestamp": 1000, "kind": "text", "text": "hi"})
+	if err := e.hub.Send("whatsapp", testChat, Draft{Text: "x", LocalID: "l", ReplyTo: "nope"}); code(err) != CodeBadRequest {
+		t.Fatalf("answer to nothing: %v", err)
+	}
+	if err := e.hub.Send("whatsapp", testChat, Draft{LocalID: "l", File: &File{Kind: "program"}}); code(err) != CodeBadRequest {
+		t.Fatalf("unknown kind: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "photo.jpg")
+	must(t, os.WriteFile(path, []byte("synthetic"), 0o600))
+	must(t, e.hub.Send("whatsapp", testChat, Draft{Text: "look", LocalID: "l", ReplyTo: "M1", File: &File{Path: path, Kind: "image", Mime: "image/jpeg", Name: "photo.jpg"}}))
+	e.waitFor("send event", func() bool { return len(e.rec.all("send")) == 1 })
+	if !slices.Equal(n.sent, []string{"look + photo.jpg > M1"}) {
+		t.Fatalf("the network got %q", n.sent)
+	}
+	must(t, os.Remove(path)) // the app's own copy
+	m := e.rec.all("message")[1].(Message)
+	if m.Kind != "image" || m.Text != "look" || m.ReplyTo != "M1" || m.Media != MediaReady || m.Size != 9 {
+		t.Fatalf("sent message = %+v", m)
+	}
+	f, err := e.hub.Media("whatsapp", testChat, m.ID)
+	if data, readErr := os.ReadFile(f.Path); err != nil || readErr != nil || string(data) != "synthetic" {
+		t.Fatalf("own photo = %+v, %v %v", f, err, readErr)
 	}
 }
 
@@ -317,7 +421,7 @@ func TestStandbyTiming(t *testing.T) {
 	e.waitState(StateSleeping)
 
 	// A send connects it too.
-	must(t, e.hub.Send("whatsapp", testChat, "hi", "local-1"))
+	must(t, e.hub.Send("whatsapp", testChat, Draft{Text: "hi", LocalID: "local-1"}))
 	e.waitFor("send event", func() bool { return len(e.rec.all("send")) == 1 })
 	if res := e.rec.all("send")[0].(SendResult); !res.OK {
 		t.Fatalf("send on standby = %+v", res)

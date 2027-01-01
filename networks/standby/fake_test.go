@@ -30,7 +30,12 @@ type fakeNet struct {
 	sent       []string
 	read       []string
 	loggedOut  bool
-	closed     bool
+
+	// Set by a test before it asks, one request at a time.
+	reacted, fetched   []string
+	reactErr, fetchErr error
+	media              string
+	closed             bool
 }
 
 func (f *fakeNet) event(kind string, payload any) {
@@ -93,14 +98,36 @@ func (f *fakeNet) Logout() error {
 	return f.logoutErr
 }
 
-func (f *fakeNet) SendText(chat, text string) (string, error) {
+func (f *fakeNet) Send(chat, text string, file *File, quote *Message) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.sendErr != nil {
 		return "", f.sendErr
 	}
+	if file != nil {
+		text += " + " + file.Name
+	}
+	if quote != nil {
+		text += " > " + quote.ID
+	}
 	f.sent = append(f.sent, text)
 	return "SENT" + string(rune('A'+len(f.sent)-1)), nil
+}
+
+func (f *fakeNet) React(m Message, emoji string, remove bool) error {
+	if f.reactErr != nil {
+		return f.reactErr
+	}
+	if remove {
+		emoji = "-" + emoji
+	}
+	f.reacted = append(f.reacted, m.ID+" "+emoji)
+	return nil
+}
+
+func (f *fakeNet) FetchMedia(m Message) (string, error) {
+	f.fetched = append(f.fetched, m.Source())
+	return f.media, f.fetchErr
 }
 
 func (f *fakeNet) MarkRead(m Message) error {

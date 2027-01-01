@@ -1,6 +1,7 @@
 package standby
 
 import (
+	"cz.teous/messages-bridge/networks/internal/sqlite"
 	"path/filepath"
 	"testing"
 )
@@ -133,5 +134,30 @@ func TestStoreSettingsAndWipe(t *testing.T) {
 	}
 	if standby, _, _ := s.Settings("signal"); !standby {
 		t.Fatal("the wipe reached another network's settings")
+	}
+}
+
+// A store an older helper made keeps what it has and takes the new columns.
+func TestOlderStoreIsBroughtUpToDate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "standby.db")
+	db, err := sqlite.Open(path)
+	must(t, err)
+	_, err = db.Exec(`CREATE TABLE message (
+		network TEXT NOT NULL, chat TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '',
+		sender_name TEXT NOT NULL DEFAULT '', sender_phone TEXT NOT NULL DEFAULT '', from_me INTEGER NOT NULL,
+		time_ms INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', reply_to TEXT NOT NULL DEFAULT '',
+		history INTEGER NOT NULL DEFAULT 0, local_id TEXT NOT NULL DEFAULT '', PRIMARY KEY (network, chat, id))`)
+	must(t, err)
+	_, err = db.Exec(`INSERT INTO message (network, chat, id, from_me, time_ms, kind, text) VALUES ('whatsapp', 'c', 'old', 0, 5, 'text', 'synthetic')`)
+	must(t, err)
+	must(t, db.Close())
+	for range 2 {
+		s, err := OpenStore(path)
+		must(t, err)
+		m, ok, err := s.Message("whatsapp", "c", "old")
+		if err != nil || !ok || m.Text != "synthetic" || m.Media != MediaNone {
+			t.Fatalf("old message = %+v %v %v", m, ok, err)
+		}
+		must(t, s.Close())
 	}
 }

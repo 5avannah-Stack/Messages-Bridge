@@ -3,7 +3,7 @@
 Messages binds to the bridge's service and does everything through one AIDL interface, `IBridge`, and one callback,
 `IBridgeListener`. Both live in `android/contract`, with the parcelables they pass and `BridgeContract.kt`'s names and
 keys. That module is MIT-licensed and holds only interface definitions and constants, so Messages copies it unchanged
-and stays free of the bridge's GPL code. Contract version: **6**.
+and stays free of the bridge's GPL code. Contract version: **7**.
 
 It is network-agnostic and modelled loosely on mautrix bridgev2's provisioning API: networks offer login flows, a login
 walks through steps, and each network's account has a bridge state. WhatsApp, Signal and Instagram all fit it; a network
@@ -54,7 +54,7 @@ Calls block and may wait on the network, so Messages makes them off the main thr
 | `history(network, chatId, beforeTimeMs, beforeId, limit)` | One page of messages older than the anchor, newest first, and whether more exist. |
 | `send(request)` | Queues a message, returns its `localId` at once; the outcome comes as a `TYPE_SEND` event. |
 | `markRead(network, chatId, messageId)` | Read up to there, here and for the other side when the network allows. |
-| `openMedia(network, chatId, messageId)` | A read-only `ParcelFileDescriptor` of the message's media once it's `MEDIA_READY`. Messages copies it into its own storage. |
+| `openMedia(network, chatId, messageId)` | A read-only `ParcelFileDescriptor` of the message's media once it's `MEDIA_READY`. While it's `MEDIA_AWAY` (version 7), as in messages from history, the call fetches it first and blocks for that, a minute or more on a slow network; `IllegalStateException` when it can't, and then `MEDIA_FAILED` says that nobody has the file any more. Each call waiting holds one of the bridge's binder threads, so ask for a few at a time. Messages copies it into its own storage. |
 | `setListener(listener)` | The one listener; `null` clears it. A listener whose process dies is cleared. |
 | `events(afterSeq, limit)` | Stored events after `afterSeq`, oldest first. |
 | `ack(seq)` | Drops events up to and including `seq`. |
@@ -178,5 +178,7 @@ Android first whether the installed Messages answers the intent, and opens Messa
   reactions (`Message.reactions`, `react`, `TYPE_REACTION`, `CAP_REACTIONS`), `message` and `CAP_REPLIES`, which says a
   network's sends take `replyToId`; before it, WhatsApp ignored one. Version 5 added `BridgeInfo.notificationAccess`,
   `BridgeContract.NOTIFICATION_LISTENER`, `notificationAccessIntent()` and `bridgeSettingsIntent()`. Version 6 added
-  `setServerNetworks` with `ServerNetwork`, and `connectIntent()` with `ACTION_CONNECT` and `EXTRA_NETWORK`.
+  `setServerNetworks` with `ServerNetwork`, and `connectIntent()` with `ACTION_CONNECT` and `EXTRA_NETWORK`. Version 7
+  added `Message.MEDIA_AWAY`, which an older Messages shows as a photo that isn't there, as it did before, and
+  `Chat.serverId`.
 - A change lands in this repo and in Messages' copy (`android/app/src/main/aidl` and the Kotlin file) on the same day.

@@ -30,6 +30,13 @@ Latest release: 0.1.0 (beta).
   server and what connecting them on this phone too is good for, instead of saying they're missing. Its button, and the one on
   a network's card, opens that network's own page in Messages, not the list of accounts. Contract version 6
   (`setServerNetworks`, `connectIntent`). Needs the Messages release that has that page; with an older one the page is as before.
+- Older photos, videos and files open, on all three networks (after 0.1.6). They used to show only a label. They're fetched when
+  they're opened, and a live photo that failed to download can be opened again too. An Instagram album brings all its photos
+  and videos, not only the first, and albums in Signal's history are whole. Contract version 7 (`MEDIA_AWAY`,
+  `Chat.serverId`). Needs the Messages release that asks for them; with an older one the label stays.
+- Messages Standby for computers 0.3.0: reactions, replies, and photos, videos, voice notes and files both ways, older ones
+  included. Protocol 2 (`react`, `media`, `send` with `replyTo` and `file`, the event `messageChanged`). What a computer
+  already has stays, and nobody signs in again.
 - New: Messages Standby for computers (0.2.0, beta). A small helper program that ConTacts desktop runs, so a Windows
   or Mac computer can stand in for WhatsApp and Signal when T's server can't be reached. It links as its own device by
   QR code, keeps chats and history on the computer and connects only when needed while on standby.

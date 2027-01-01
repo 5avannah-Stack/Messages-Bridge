@@ -225,42 +225,41 @@ func more(page *slidetypes.SlideMessages) bool {
 	return page.PageInfo.HasNextPage && page.PageInfo.EndCursor != "" && len(page.Edges) > 0
 }
 
-// report sends messages, newest first as pages have them: up to seen as history, without their media, as WhatsApp's and
-// Signal's history, and the newer ones as live messages, oldest first. It returns the newest message's time, and makes it
+// report sends messages, newest first as pages have them: up to seen as history, their media left for when it's wanted
+// (later.go), and the newer ones as live messages, oldest first. It returns the newest message's time, and makes it
 // the chat's last message (for read receipts) when it's newer than any the bridge has.
 func (b *Bridge) report(id string, edges []slidetypes.Node[*slidetypes.Message], seen int64) int64 {
 	_, self := b.client()
 	known := b.newest(id)
 	var newest int64
 	var newestID string
-	type arrived struct {
-		message
-		url string
-	}
-	var news []arrived
+	var news [][]part
 	for _, e := range edges {
 		if e.Node == nil {
 			continue
 		}
-		m, url := describe(e.Node, id, self)
-		if m.Kind == "" {
+		parts := describe(e.Node, id, self)
+		if len(parts) == 0 {
 			continue
 		}
+		m := parts[0]
 		if m.Timestamp > newest {
 			newest, newestID = m.Timestamp, m.ID
 		}
 		if m.Timestamp > seen {
-			news = append(news, arrived{m, url})
+			news = append(news, parts)
 			continue
 		}
-		m.History = true
-		b.emit("message", m)
+		for _, p := range parts {
+			p.History = true
+			b.emit("message", p.message)
+		}
 	}
 	if newestID != "" && newest > known {
 		b.setLastMessage(id, newestID)
 	}
-	for _, m := range slices.Backward(news) {
-		b.emitLive(m.message, m.url)
+	for _, parts := range slices.Backward(news) {
+		b.emitLive(parts)
 	}
 	return newest
 }

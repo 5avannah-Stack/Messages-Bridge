@@ -3,7 +3,9 @@ package standby
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -47,7 +49,9 @@ type Hub struct {
 type slot struct {
 	id      string
 	factory Factory
-	work    chan func() // sends and read receipts, in order
+	work    chan func() // sends, reactions and read receipts, in order
+
+	fetching keyed // media being fetched, by message
 
 	// Under Hub.mu.
 	net            Network
@@ -482,9 +486,15 @@ func (h *Hub) History(network, chat string, beforeMs int64, beforeID string, lim
 
 // Writing
 
-// Send queues a text and returns at once; the outcome comes as a "send" event, the sent message first as a "message"
+// Draft is what to send: a text, or a file with the text as its caption, and the message it answers, if any.
+type Draft struct {
+	Text, LocalID, ReplyTo string
+	File                   *File
+}
+
+// Send queues a message and returns at once; the outcome comes as a "send" event, the sent message first as a "message"
 // event carrying localID, since neither network echoes what this device sends.
-func (h *Hub) Send(network, chat, text, localID string) error {
+func (h *Hub) Send(network, chat string, d Draft) error {
 	s, err := h.slot(network)
 	if err != nil {
 		return err
@@ -492,25 +502,35 @@ func (h *Hub) Send(network, chat, text, localID string) error {
 	switch {
 	case chat == "":
 		return errorf(CodeBadRequest, "no chat")
-	case text == "":
+	case d.File == nil && d.Text == "":
 		return errorf(CodeBadRequest, "no text")
-	case localID == "":
+	case d.File != nil && !sendable(d.File.Kind):
+		return errorf(CodeBadRequest, "can't send a %q", d.File.Kind)
+	case d.LocalID == "":
 		return errorf(CodeBadRequest, "no localId")
 	}
-	h.mu.Lock()
-	linked := s.info.linked
-	h.mu.Unlock()
-	if !linked {
-		return errorf(CodeNotLoggedIn, "not logged in")
+	if err := h.linked(s); err != nil {
+		return err
 	}
-	used, err := h.store.SendExists(network, localID)
+	var quote *Message
+	if d.ReplyTo != "" {
+		m, ok, err := h.store.Message(network, chat, d.ReplyTo)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errorf(CodeBadRequest, "unknown message")
+		}
+		quote = &m
+	}
+	used, err := h.store.SendExists(network, d.LocalID)
 	if err != nil {
 		return err
 	}
 	if used {
 		return errorf(CodeBadRequest, "localId already used")
 	}
-	if err := h.store.PutSend(network, localID, chat, sendQueued, "", "", h.now().UnixMilli()); err != nil {
+	if err := h.store.PutSend(network, d.LocalID, chat, sendQueued, "", "", h.now().UnixMilli()); err != nil {
 		return err
 	}
 	h.mu.Lock()
@@ -519,20 +539,167 @@ func (h *Hub) Send(network, chat, text, localID string) error {
 	h.mu.Unlock()
 	s.work <- func() {
 		if !h.waitConnected(s, gen) {
-			h.finishSend(s, localID, chat, "", "offline")
+			h.finishSend(s, d.LocalID, chat, "", "offline")
 			return
 		}
-		id, err := n.SendText(chat, text)
+		id, err := n.Send(chat, d.Text, d.File, quote)
 		if err != nil {
 			log.Printf("%s: send failed (%T)", network, err)
-			h.finishSend(s, localID, chat, "", err.Error())
+			h.finishSend(s, d.LocalID, chat, "", err.Error())
 			return
 		}
-		h.putMessage(s, Message{Network: network, Chat: chat, ID: id, Sender: self, FromMe: true,
-			Timestamp: h.now().UnixMilli(), Kind: "text", Text: text, LocalID: localID})
-		h.finishSend(s, localID, chat, id, "")
+		m := Message{Network: network, Chat: chat, ID: id, Sender: self, FromMe: true, Timestamp: h.now().UnixMilli(),
+			Kind: "text", Text: d.Text, ReplyTo: d.ReplyTo, LocalID: d.LocalID}
+		if f := d.File; f != nil {
+			m.Kind, m.Mime, m.FileName, m.Seconds, m.Media = f.Kind, f.Mime, f.Name, f.Seconds, MediaGone
+			// The sender's file is theirs to delete; a copy stays with the message.
+			if path, size, err := h.keep(network, d.LocalID, f); err != nil {
+				log.Printf("%s: sent file not kept (%T)", network, err)
+			} else {
+				m.Media, m.path, m.Size = MediaReady, path, size
+			}
+		}
+		h.putMessage(s, m)
+		h.finishSend(s, d.LocalID, chat, id, "")
 	}
 	return nil
+}
+
+func sendable(kind string) bool {
+	switch kind {
+	case "image", "video", "audio", "voice", "file":
+		return true
+	}
+	return false
+}
+
+// keep copies a file that was sent into the network's folder, which a logout deletes.
+func (h *Hub) keep(network, localID string, f *File) (string, int64, error) {
+	in, err := os.Open(f.Path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer in.Close()
+	dir := filepath.Join(h.dir, network, "sent")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", 0, err
+	}
+	out, err := os.CreateTemp(dir, "*"+filepath.Ext(f.Path))
+	if err != nil {
+		return "", 0, err
+	}
+	size, err := io.Copy(out, in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(out.Name())
+	}
+	return out.Name(), size, err
+}
+
+func (h *Hub) linked(s *slot) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !s.info.linked {
+		return errorf(CodeNotLoggedIn, "not logged in")
+	}
+	return nil
+}
+
+// React gives a message the person's reaction; an empty emoji takes back the one they gave. It answers once the network
+// has it, so the app knows whether the reaction it already shows is there.
+func (h *Hub) React(network, chat, messageID, emoji string) error {
+	s, err := h.slot(network)
+	if err != nil {
+		return err
+	}
+	if err := h.linked(s); err != nil {
+		return err
+	}
+	m, ok, err := h.store.Message(network, chat, messageID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errorf(CodeBadRequest, "unknown message")
+	}
+	named := emoji
+	if emoji == "" {
+		for _, r := range m.Reactions {
+			if r.FromMe {
+				named = r.Emoji
+			}
+		}
+		if named == "" {
+			return nil
+		}
+	}
+	h.mu.Lock()
+	h.holdLocked(s, HoldRequest)
+	n, gen := s.net, s.gen
+	h.mu.Unlock()
+	done := make(chan error, 1)
+	s.work <- func() {
+		if !h.waitConnected(s, gen) {
+			done <- errorf(CodeOffline, "%s can't be reached", network)
+			return
+		}
+		done <- n.React(m, named, emoji == "")
+	}
+	if err := <-done; err != nil {
+		log.Printf("%s: reaction failed (%T)", network, err)
+		return err
+	}
+	h.putReaction(s, chat, messageID, Reaction{FromMe: true, Emoji: emoji, Timestamp: h.now().UnixMilli()})
+	return nil
+}
+
+// Media is a message's media as a file in the helper's folder, fetched first when it isn't here yet.
+func (h *Hub) Media(network, chat, messageID string) (MediaFile, error) {
+	s, err := h.slot(network)
+	if err != nil {
+		return MediaFile{}, err
+	}
+	// Two asking for the same photo get the same fetch.
+	s.fetching.Lock(chat + "\n" + messageID)
+	defer s.fetching.Unlock(chat + "\n" + messageID)
+	m, ok, err := h.store.Message(network, chat, messageID)
+	if err != nil {
+		return MediaFile{}, err
+	}
+	if !ok {
+		return MediaFile{}, errorf(CodeBadRequest, "unknown message")
+	}
+	if m.path != "" {
+		if _, err := os.Stat(m.path); err == nil {
+			return MediaFile{Path: m.path, Mime: m.Mime}, nil
+		}
+	}
+	if m.source == "" {
+		return MediaFile{}, errorf(CodeGone, "the message doesn't say where its file is")
+	}
+	if err := h.linked(s); err != nil {
+		return MediaFile{}, err
+	}
+	h.mu.Lock()
+	h.holdLocked(s, HoldRequest)
+	n, gen := s.net, s.gen
+	h.mu.Unlock()
+	if !h.waitConnected(s, gen) {
+		return MediaFile{}, errorf(CodeOffline, "%s can't be reached", network)
+	}
+	path, err := n.FetchMedia(m)
+	if errors.Is(err, ErrGone) {
+		h.setMedia(s, chat, messageID, MediaGone, "")
+		return MediaFile{}, errorf(CodeGone, "nobody has the file any more")
+	}
+	if err != nil {
+		log.Printf("%s: media failed (%T)", network, err)
+		return MediaFile{}, err
+	}
+	h.setMedia(s, chat, messageID, MediaReady, path)
+	return MediaFile{Path: path, Mime: m.Mime}, nil
 }
 
 // waitConnected waits until the slot's network is connected, or gives up after sendWait.
@@ -621,13 +788,94 @@ func (h *Hub) putMessage(s *slot, m Message) {
 		log.Printf("%s: store failed (%T)", s.id, err)
 		return
 	}
+	// A repeat from a later history sync can still bring reactions given since.
+	given := false
+	for _, r := range m.Reactions {
+		changed, err := h.store.PutReaction(s.id, m.Chat, m.ID, r)
+		if err != nil {
+			log.Printf("%s: store failed (%T)", s.id, err)
+		}
+		given = given || changed
+	}
 	if !isNew {
+		if given {
+			h.emitChanged(s, m.Chat, m.ID)
+		}
 		return
+	}
+	// As stored: a reaction can have come before its message.
+	if stored, ok, err := h.store.Message(s.id, m.Chat, m.ID); err == nil && ok {
+		m = stored
 	}
 	h.emit("message", m)
 	if !m.History {
 		h.emitChat(s.id, m.Chat)
 	}
+}
+
+// emitChanged pushes a message again after something about it changed: its reactions or its media.
+func (h *Hub) emitChanged(s *slot, chat, id string) {
+	m, ok, err := h.store.Message(s.id, chat, id)
+	if err != nil {
+		log.Printf("%s: store failed (%T)", s.id, err)
+	}
+	if ok {
+		h.emit("messageChanged", m)
+	}
+}
+
+func (h *Hub) putReaction(s *slot, chat, id string, r Reaction) {
+	changed, err := h.store.PutReaction(s.id, chat, id, r)
+	if err != nil {
+		log.Printf("%s: store failed (%T)", s.id, err)
+	}
+	if changed {
+		h.emitChanged(s, chat, id)
+	}
+}
+
+func (h *Hub) setMedia(s *slot, chat, id, media, path string) {
+	if err := h.store.SetMedia(s.id, chat, id, media, path); err != nil {
+		log.Printf("%s: store failed (%T)", s.id, err)
+		return
+	}
+	h.emitChanged(s, chat, id)
+}
+
+// keyed is a lock for each key, for as long as someone holds or waits for it.
+type keyed struct {
+	mu   sync.Mutex
+	held map[string]*held
+}
+
+type held struct {
+	sync.Mutex
+	users int
+}
+
+func (k *keyed) Lock(key string) {
+	k.mu.Lock()
+	if k.held == nil {
+		k.held = map[string]*held{}
+	}
+	one := k.held[key]
+	if one == nil {
+		one = &held{}
+		k.held[key] = one
+	}
+	one.users++
+	k.mu.Unlock()
+	one.Lock()
+}
+
+func (k *keyed) Unlock(key string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	one := k.held[key]
+	if one.users--; one.users == 0 {
+		delete(k.held, key)
+	}
+	one.Unlock()
 }
 
 type sink struct {
@@ -661,6 +909,16 @@ type goEvent struct {
 	Text        string `json:"text"`
 	History     bool   `json:"history"`
 	ReplyTo     string `json:"replyTo"`
+	Mime        string `json:"mime"`
+	FileName    string `json:"fileName"`
+	Size        int64  `json:"size"`
+	Seconds     int    `json:"seconds"`
+	Media       bool   `json:"media"`
+	Source      string `json:"source"`
+	Path        string `json:"path"`
+	Emoji       string `json:"emoji"`
+	// What people had given it already, for a message from history.
+	Reactions []Reaction `json:"reactions"`
 }
 
 func (h *Hub) onEvent(s *slot, gen int, kind string, payload []byte) {
@@ -703,17 +961,36 @@ func (h *Hub) onEvent(s *slot, gen int, kind string, payload []byte) {
 		}
 		h.emitChat(s.id, e.ID)
 	case "message":
-		h.putMessage(s, Message{Network: s.id, Chat: e.Chat, ID: e.ID, Sender: e.Sender, SenderName: e.PushName,
+		m := Message{Network: s.id, Chat: e.Chat, ID: e.ID, Sender: e.Sender, SenderName: e.PushName,
 			SenderPhone: e.SenderPhone, FromMe: e.FromMe, Timestamp: e.Timestamp, Kind: kindOf(e.Kind), Text: e.Text,
-			ReplyTo: e.ReplyTo, History: e.History})
+			ReplyTo: e.ReplyTo, History: e.History, Mime: e.Mime, FileName: e.FileName, Size: e.Size, Seconds: e.Seconds,
+			Reactions: e.Reactions, source: e.Source}
+		switch {
+		case e.Media || e.Source != "":
+			m.Media = MediaAway
+		case hasFile(m.Kind):
+			m.Media = MediaGone
+		}
+		h.putMessage(s, m)
+	case "media":
+		// A live file that didn't come stays away: asking for it tries again.
+		if e.Path != "" {
+			h.setMedia(s, e.Chat, e.ID, MediaReady, e.Path)
+		}
+	case "reaction":
+		if e.Timestamp == 0 {
+			e.Timestamp = h.now().UnixMilli()
+		}
+		h.putReaction(s, e.Chat, e.ID, Reaction{Sender: e.Sender, FromMe: e.FromMe, Emoji: e.Emoji, Timestamp: e.Timestamp})
 	case "read":
 		if err := h.store.MarkRead(s.id, e.Chat); err != nil {
 			log.Printf("%s: store failed (%T)", s.id, err)
 		}
 		h.emit("read", ReadEvent{Network: s.id, Chat: e.Chat, MessageID: e.ID})
 	}
-	// "media": media isn't shown on the desktop yet (docs/DESKTOP.md).
 }
+
+func hasFile(kind string) bool { return kind != "text" && kind != "other" }
 
 // loginEnded finishes a login. After a link the network gets HoldAfterLogin for the history that follows.
 func (h *Hub) loginEnded(s *slot, gen int, step LoginStep) {

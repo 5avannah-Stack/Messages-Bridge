@@ -3,6 +3,7 @@ package cz.teous.messages.bridge.core
 import cz.teous.messages.bridge.contract.Chat
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.Reaction
+import java.io.File
 import org.json.JSONObject
 
 /**
@@ -18,6 +19,7 @@ internal object GoEvents {
         type = if (!json.has("group")) 0 else if (json.getBoolean("group")) Chat.TYPE_GROUP else Chat.TYPE_DIRECT
         phone = json.text("phone")
         handle = json.text("handle")
+        serverId = json.text("serverId")
         lastTimeMs = json.optLong("lastMs")
         unread = json.optInt("unread", -1)
         this.endToEnd = endToEnd
@@ -38,10 +40,24 @@ internal object GoEvents {
         fileName = json.text("fileName")
         size = json.optLong("size")
         durationS = json.optInt("seconds")
-        mediaState = if (json.optBoolean("media")) Message.MEDIA_PENDING else Message.MEDIA_NONE
+        mediaState = when {
+            json.optBoolean("media") -> Message.MEDIA_PENDING
+            source(json) != null -> Message.MEDIA_AWAY
+            else -> Message.MEDIA_NONE
+        }
         history = json.optBoolean("history")
         replyToId = json.text("replyTo")
         reactions = json.optJSONArray("reactions")?.let { a -> Array(a.length()) { reaction(a.getJSONObject(it)) } }
+    }
+
+    /** What the network takes to fetch the message's media later ([Connector.fetchMedia]). */
+    fun source(json: JSONObject): String? = json.text("source")
+
+    /** Runs a Go network's FetchMedia, whose error for a file nobody has is the word "gone". */
+    fun fetch(run: () -> String): File = try {
+        File(run())
+    } catch (e: Exception) {
+        throw if (e.message == "gone") MediaGone() else e
     }
 
     /** One person's reaction; an empty emoji means they took it back. */

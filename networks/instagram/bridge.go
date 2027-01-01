@@ -51,6 +51,9 @@ type Bridge struct {
 	inboxAt     time.Time // when the inbox's first page was last read
 	backfilling bool      // a history pass is running (backfill.go)
 
+	renewing sync.Mutex            // one at a time reads a chat again for new media addresses (later.go)
+	renewed  map[string]renewedURL // by message; under renewing
+
 	pace func(ctx context.Context) bool // waits between history requests; tests replace it
 }
 

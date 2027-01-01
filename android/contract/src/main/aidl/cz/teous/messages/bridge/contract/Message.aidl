@@ -4,7 +4,7 @@ package cz.teous.messages.bridge.contract;
 
 import cz.teous.messages.bridge.contract.Reaction;
 
-/** One message. Media isn't inside: Messages reads it with openMedia() once mediaState is READY. */
+/** One message. Media isn't inside: Messages reads it with openMedia() once mediaState is READY or AWAY. */
 parcelable Message {
     const int KIND_TEXT = 1;
     const int KIND_IMAGE = 2;
@@ -20,6 +20,8 @@ parcelable Message {
     const int MEDIA_PENDING = 1;
     const int MEDIA_READY = 2;
     const int MEDIA_FAILED = 3;
+    /** Version 7. It isn't on this phone, and openMedia() fetches it, which can take as long as the network does. */
+    const int MEDIA_AWAY = 4;
 
     String network;
     String chatId;

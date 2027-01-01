@@ -17,7 +17,7 @@ import java.io.File
  * connector's own state and the media. Logging out deletes the whole folder.
  */
 class NetworkStore(context: Context, val network: String, val dir: File) :
-    SQLiteOpenHelper(context, File(dir, "bridge.db").path, null, 2) {
+    SQLiteOpenHelper(context, File(dir, "bridge.db").path, null, 3) {
 
     val mediaDir = File(dir, "media").apply { mkdirs() }
     val outboxDir = File(dir, "outbox").apply { mkdirs() }
@@ -31,7 +31,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
             """CREATE TABLE chat (
                 id TEXT PRIMARY KEY, name TEXT, type INTEGER NOT NULL, phone TEXT, handle TEXT,
                 last_ms INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, preview TEXT,
-                e2ee INTEGER NOT NULL DEFAULT 0)""",
+                e2ee INTEGER NOT NULL DEFAULT 0, server_id TEXT)""",
         )
         db.execSQL(
             """CREATE TABLE message (
@@ -39,7 +39,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
                 from_me INTEGER NOT NULL, time_ms INTEGER NOT NULL, kind INTEGER NOT NULL, text TEXT, mime TEXT,
                 file_name TEXT, size INTEGER NOT NULL DEFAULT 0, duration_s INTEGER NOT NULL DEFAULT 0,
                 media_state INTEGER NOT NULL DEFAULT 0, media_path TEXT, history INTEGER NOT NULL DEFAULT 0,
-                reply_to TEXT, local_id TEXT, PRIMARY KEY (chat_id, id))""",
+                reply_to TEXT, local_id TEXT, source TEXT, PRIMARY KEY (chat_id, id))""",
         )
         db.execSQL("CREATE INDEX message_time ON message (chat_id, time_ms, id)")
         db.execSQL(
@@ -52,6 +52,10 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createReactions(db)
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE message ADD COLUMN source TEXT")
+            db.execSQL("ALTER TABLE chat ADD COLUMN server_id TEXT")
+        }
     }
 
     /**
@@ -85,6 +89,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
                 put("unread", if (chat.unread >= 0) chat.unread else old?.unread ?: 0)
                 put("preview", chat.preview?.ifEmpty { null } ?: old?.preview)
                 put("e2ee", if (chat.endToEnd || old?.endToEnd == true) 1 else 0)
+                put("server_id", chat.serverId?.ifEmpty { null } ?: old?.serverId)
             }
             db.insertWithOnConflict("chat", null, v, SQLiteDatabase.CONFLICT_REPLACE)
             db.setTransactionSuccessful()
@@ -102,9 +107,10 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
 
     /**
      * Stores [m] unless it's already there, and moves its chat along: last activity, preview, and one more unread for
-     * a live message from someone else. Returns false for a repeat.
+     * a live message from someone else. Returns false for a repeat, which can still say how to fetch media the store had no
+     * [source] for.
      */
-    fun putMessage(m: Message): Boolean {
+    fun putMessage(m: Message, source: String? = null): Boolean {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -126,8 +132,19 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
                 put("history", if (m.history) 1 else 0)
                 put("reply_to", m.replyToId)
                 put("local_id", m.localId)
+                put("source", source)
             }
-            if (db.insertWithOnConflict("message", null, v, SQLiteDatabase.CONFLICT_IGNORE) == -1L) return false
+            if (db.insertWithOnConflict("message", null, v, SQLiteDatabase.CONFLICT_IGNORE) == -1L) {
+                if (source != null) {
+                    db.execSQL(
+                        "UPDATE message SET source = ?, mime = ?, media_state = CASE WHEN media_path IS NULL THEN ? ELSE media_state END " +
+                            "WHERE chat_id = ? AND id = ? AND source IS NULL",
+                        arrayOf(source, m.mime, Message.MEDIA_AWAY, m.chatId, m.id),
+                    )
+                    db.setTransactionSuccessful()
+                }
+                return false
+            }
             // No upsert: Android 10 ships SQLite 3.22, which predates ON CONFLICT DO UPDATE.
             db.execSQL("INSERT OR IGNORE INTO chat (id, type) VALUES (?, ?)", arrayOf(m.chatId, Chat.TYPE_DIRECT))
             db.execSQL(
@@ -181,11 +198,17 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
     /** Media's place once it's saved; null while it's pending or failed. */
     fun mediaFile(chatId: String, id: String): File? =
         readableDatabase.rawQuery("SELECT media_path FROM message WHERE chat_id = ? AND id = ? AND media_state = ?", arrayOf(chatId, id, "${Message.MEDIA_READY}"))
-            .use { if (it.moveToFirst()) it.getString(0)?.let(::File) else null }
+            .use { if (it.moveToFirst()) it.getString(0)?.let(::File) else null }?.takeIf(File::exists)
 
-    fun setMedia(chatId: String, id: String, file: File?) {
+    /** What the network takes to fetch a message's media ([Connector.fetchMedia]). */
+    fun source(chatId: String, id: String): String? =
+        readableDatabase.rawQuery("SELECT source FROM message WHERE chat_id = ? AND id = ?", arrayOf(chatId, id))
+            .use { if (it.moveToFirst()) it.getString(0) else null }
+
+    /** Media saved at [file], or with null [state]: not here, to be fetched or never to be had. */
+    fun setMedia(chatId: String, id: String, file: File?, state: Int = Message.MEDIA_FAILED) {
         val v = ContentValues().apply {
-            put("media_state", if (file != null) Message.MEDIA_READY else Message.MEDIA_FAILED)
+            put("media_state", if (file != null) Message.MEDIA_READY else state)
             put("media_path", file?.path)
         }
         writableDatabase.update("message", v, "chat_id = ? AND id = ?", arrayOf(chatId, id))
@@ -251,6 +274,7 @@ class NetworkStore(context: Context, val network: String, val dir: File) :
         it.unread = int("unread")
         it.preview = str("preview")
         it.endToEnd = int("e2ee") == 1
+        it.serverId = str("server_id")
     }
 
     private fun Cursor.message() = Message().also {

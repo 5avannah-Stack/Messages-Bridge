@@ -20,4 +20,9 @@ parcelable Chat {
     int unread;
     @nullable String preview;
     boolean endToEnd;
+    /**
+     * Version 7. What a server's bridge calls this chat where that isn't id, as with Instagram; null where both are the
+     * same. So a client with both can tell one chat from two.
+     */
+    @nullable String serverId;
 }
