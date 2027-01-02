@@ -100,8 +100,9 @@ type fake struct {
 	history      *history // when set, threads carry messages and pages come from it
 	stateErr     error    // the saved position can't be used any more
 	loadFailures int
-	old          []string // photos in the thread's newest page, by number
-	readUpTo     int64    // how far the person has read the thread on another device
+	old          []string                     // photos in the thread's newest page, by number
+	readUpTo     int64                        // how far the person has read the thread on another device
+	also         func(*slidetypes.ThreadInfo) // what else the thread says
 }
 
 func newFake() *fake { return &fake{connected: make(chan struct{}, 4)} }
@@ -184,6 +185,9 @@ func (f *fake) thread() *slidetypes.ThreadInfo {
 	}
 	if f.readUpTo != 0 {
 		t.SlideReadReceipts = []slidetypes.ReadReceipt{{ParticipantFBID: self, WatermarkTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(f.readUpTo)}}}
+	}
+	if f.also != nil {
+		f.also(t)
 	}
 	return t
 }

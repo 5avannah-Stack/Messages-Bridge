@@ -26,6 +26,7 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 
+	"cz.teous/messages-bridge/networks/internal/face"
 	"cz.teous/messages-bridge/networks/internal/sqlite"
 )
 
@@ -52,7 +53,12 @@ type Bridge struct {
 	// requestMedia asks the person's phone to put a message's file on WhatsApp's servers again (later.go).
 	requestMedia func(ctx context.Context, info *types.MessageInfo, key []byte) error
 	wait         func(ctx context.Context, d time.Duration) bool
-	settle       time.Duration
+	// groupInfo and pictureURL ask WhatsApp who is in a group and where somebody's picture is (people.go). Tests replace
+	// them.
+	groupInfo  func(ctx context.Context, group types.JID) (*types.GroupInfo, error)
+	pictureURL func(ctx context.Context, whose types.JID) (string, error)
+	faces      face.Store
+	settle     time.Duration
 
 	mu       sync.Mutex
 	qrSeen   chan struct{}      // closed on the login socket's first QR event, which PairPhone waits for
@@ -124,6 +130,18 @@ func Open(dir string, listener Listener) (*Bridge, error) {
 		return err
 	}
 	b.requestMedia = b.cli.SendMediaRetryReceipt
+	b.groupInfo = func(ctx context.Context, group types.JID) (*types.GroupInfo, error) {
+		b.cli.WaitForConnection(20 * time.Second)
+		return b.cli.GetGroupInfo(ctx, group)
+	}
+	b.pictureURL = func(ctx context.Context, whose types.JID) (string, error) {
+		info, err := b.cli.GetProfilePictureInfo(ctx, whose, &whatsmeow.GetProfilePictureParams{Preview: true})
+		if err != nil {
+			return "", err
+		}
+		return info.URL, nil
+	}
+	b.faces.Dir = mediaDir
 	b.cli.AddEventHandler(b.handle)
 	return b, nil
 }

@@ -30,14 +30,17 @@ Latest release: 0.1.0 (beta).
   server and what connecting them on this phone too is good for, instead of saying they're missing. Its button, and the one on
   a network's card, opens that network's own page in Messages, not the list of accounts. Contract version 6
   (`setServerNetworks`, `connectIntent`). Needs the Messages release that has that page; with an older one the page is as before.
-- Edits, deletes, who has read and who is typing, on all three networks (after 0.1.6), for the phone and the computer's
+- Edits, deletes, who has read and who is typing, on all three networks (0.1.7), for the phone and the computer's
   helper. A message changed or deleted on the other side used to stay as it was, and one's own couldn't be changed here at
   all. WhatsApp doesn't say who is typing. Contract version 8, helper 0.4.0 with protocol 3. Needs the Messages and ConTacts
   releases that show them; older ones go on as before. Tested with made-up messages, not with a real account.
-- Older photos, videos and files open, on all three networks (after 0.1.6). They used to show only a label. They're fetched when
+- Older photos, videos and files open, on all three networks (0.1.7). They used to show only a label. They're fetched when
   they're opened, and a live photo that failed to download can be opened again too. An Instagram album brings all its photos
   and videos, not only the first, and albums in Signal's history are whole. Contract version 7 (`MEDIA_AWAY`,
   `Chat.serverId`). Needs the Messages release that asks for them; with an older one the label stays.
+- Who is in a group, with its admins, and the pictures of chats and people, on all three networks. A group's page couldn't
+  say who is in it, and a chat only the phone has showed initials. Contract version 10 (`people`, `openPicture`) and
+  Messages Standby 0.7.0 with protocol 5. Tested with made-up people, not with a real account.
 - A link in a WhatsApp or Signal message comes with the card the sender's app made for it: the page's name, its description
   and, from WhatsApp, a small picture. No website is asked, so nobody learns who reads the message. Contract version 9
   (`Message.link`) and Messages Standby 0.6.0. Cards come with messages that arrive from now on.

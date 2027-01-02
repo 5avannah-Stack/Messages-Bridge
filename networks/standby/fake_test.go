@@ -36,6 +36,7 @@ type fakeNet struct {
 	reactErr, fetchErr error
 	media              string
 	closed             bool
+	people             []Person
 }
 
 func (f *fakeNet) event(kind string, payload any) {
@@ -162,6 +163,10 @@ func (f *fakeNet) FetchMedia(m Message) (string, error) {
 	f.fetched = append(f.fetched, m.Source())
 	return f.media, f.fetchErr
 }
+
+func (f *fakeNet) People(chat string) ([]Person, error) { return f.people, f.reactErr }
+
+func (f *fakeNet) Picture(id string) (string, error) { return f.media, f.fetchErr }
 
 func (f *fakeNet) MarkRead(m Message) error {
 	f.mu.Lock()

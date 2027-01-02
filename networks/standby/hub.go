@@ -798,15 +798,9 @@ func (h *Hub) Media(network, chat, messageID string) (MediaFile, error) {
 	if m.source == "" {
 		return MediaFile{}, errorf(CodeGone, "the message doesn't say where its file is")
 	}
-	if err := h.linked(s); err != nil {
+	n, err := h.reach(s)
+	if err != nil {
 		return MediaFile{}, err
-	}
-	h.mu.Lock()
-	h.holdLocked(s, h.hold)
-	n, gen := s.net, s.gen
-	h.mu.Unlock()
-	if !h.waitConnected(s, gen) {
-		return MediaFile{}, errorf(CodeOffline, "%s can't be reached", network)
 	}
 	path, err := n.FetchMedia(m)
 	if errors.Is(err, ErrGone) {
@@ -819,6 +813,64 @@ func (h *Hub) Media(network, chat, messageID string) (MediaFile, error) {
 	}
 	h.setMedia(s, chat, messageID, MediaReady, path)
 	return MediaFile{Path: path, Mime: m.Mime}, nil
+}
+
+// reach is the slot's network once it's connected, which it connects for.
+func (h *Hub) reach(s *slot) (Network, error) {
+	if err := h.linked(s); err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	h.holdLocked(s, h.hold)
+	n, gen := s.net, s.gen
+	h.mu.Unlock()
+	if !h.waitConnected(s, gen) {
+		return nil, errorf(CodeOffline, "%s can't be reached", s.id)
+	}
+	return n, nil
+}
+
+// People is who is in a group now, as the network says.
+func (h *Hub) People(network, chat string) ([]Person, error) {
+	s, err := h.slot(network)
+	if err != nil {
+		return nil, err
+	}
+	if c, ok, err := h.store.Chat(network, chat); err != nil {
+		return nil, err
+	} else if !ok || !c.Group {
+		return nil, errorf(CodeBadRequest, "not a group")
+	}
+	n, err := h.reach(s)
+	if err != nil {
+		return nil, err
+	}
+	people, err := n.People(chat)
+	if err != nil {
+		log.Printf("%s: people failed (%T)", network, err)
+		return nil, err
+	}
+	return people, nil
+}
+
+// Picture is the picture of a chat or a person, as a file in the helper's folder, or "" without one. It never connects a
+// network that sleeps: a list of chats asks for many at once, and what was fetched before is there.
+func (h *Hub) Picture(network, id string) (string, error) {
+	s, err := h.slot(network)
+	if err != nil {
+		return "", err
+	}
+	if err := h.linked(s); err != nil {
+		return "", err
+	}
+	h.mu.Lock()
+	n := s.net
+	h.mu.Unlock()
+	path, err := n.Picture(id)
+	if err != nil {
+		log.Printf("%s: picture failed (%T)", network, err)
+	}
+	return path, err
 }
 
 // waitConnected waits until the slot's network is connected, or gives up after sendWait.

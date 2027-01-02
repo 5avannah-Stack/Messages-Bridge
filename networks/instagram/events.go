@@ -460,11 +460,7 @@ func (b *Bridge) onThread(t *slidetypes.ThreadInfo) {
 	}
 	_, _ = b.db.Exec(`INSERT INTO bridge_thread (id, long_id, key) VALUES (?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET long_id = excluded.long_id, key = excluded.key`, t.ID, t.ThreadID, t.ThreadKey)
-	for _, u := range t.Users {
-		if u != nil && u.ID != "" {
-			_, _ = b.db.Exec(`INSERT OR REPLACE INTO bridge_person (id, fbid, name) VALUES (?, ?, ?)`, u.ID, u.InteropMessagingUserFBID, nameOf(u))
-		}
-	}
+	b.keepPeople(t)
 	b.noteActivity(t.ID, t.LastActivityTimestampMS.UnixMilli())
 	b.emit("chat", chatOf(t))
 	for _, r := range t.SlideReadReceipts {

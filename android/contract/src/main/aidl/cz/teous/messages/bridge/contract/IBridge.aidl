@@ -11,6 +11,7 @@ import cz.teous.messages.bridge.contract.IBridgeListener;
 import cz.teous.messages.bridge.contract.LoginStep;
 import cz.teous.messages.bridge.contract.Message;
 import cz.teous.messages.bridge.contract.NetworkInfo;
+import cz.teous.messages.bridge.contract.Person;
 import cz.teous.messages.bridge.contract.SendRequest;
 import cz.teous.messages.bridge.contract.ServerNetwork;
 
@@ -21,7 +22,7 @@ import cz.teous.messages.bridge.contract.ServerNetwork;
  * network that can't do it UnsupportedOperationException. Calls may block on the network: never on the main thread.
  */
 interface IBridge {
-    const int VERSION = 9;
+    const int VERSION = 10;
 
     BridgeInfo info();
     NetworkInfo[] networks();
@@ -83,4 +84,12 @@ interface IBridge {
     void edit(String network, String chatId, String messageId, String text);
     /** Version 8. Deletes one of the person's messages for everyone, with the rest of its album. Returns and throws as edit() does. */
     void deleteForEveryone(String network, String chatId, String messageId);
+
+    /** Version 10. Who is in a group now, as the network says; throws IllegalStateException when it can't be asked. */
+    Person[] people(String network, String chatId);
+    /**
+     * Version 10. The picture of a chat, or of somebody by their Person.id or senderId, read-only; null without one. It
+     * never connects a network that sleeps: then it's the picture from before, if there is one.
+     */
+    @nullable ParcelFileDescriptor openPicture(String network, String id);
 }

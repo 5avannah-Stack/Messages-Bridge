@@ -27,6 +27,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/util/exhttp"
 
+	"cz.teous/messages-bridge/networks/internal/face"
 	"cz.teous/messages-bridge/networks/internal/sqlite"
 )
 
@@ -41,6 +42,7 @@ type Bridge struct {
 	db       *sql.DB
 	listener Listener
 	mediaDir string
+	faces    face.Store // people.go
 
 	mu         sync.Mutex
 	cli        client // nil until logged in
@@ -103,6 +105,7 @@ func Open(dir string, listener Listener) (*Bridge, error) {
 		return nil, err
 	}
 	b := &Bridge{db: db, listener: listener, mediaDir: mediaDir, pace: pace}
+	b.faces.Dir = mediaDir
 	if err := b.createTables(); err != nil {
 		db.Close()
 		return nil, err
@@ -366,6 +369,10 @@ func (b *Bridge) createTables() error {
 			id   TEXT PRIMARY KEY,
 			fbid INTEGER NOT NULL,
 			name TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS bridge_picture ( -- where a chat's or a person's picture is (people.go)
+			id  TEXT PRIMARY KEY,
+			url TEXT NOT NULL
 		);`)
 	if err != nil {
 		return fmt.Errorf("bridge tables: %w", err)

@@ -73,6 +73,8 @@
   what the person wrote. One that comes before its message, as history brings them, waits for it.
 - **Who has read is kept per chat, not per message**: how far each person got. It is all three networks can say, and a
   group of a hundred doesn't store a hundred rows for each message.
+- **Pictures wait for a connection, and are asked for once a day.** A list of chats wants dozens at once. Connecting a
+  sleeping network for them, or asking for them again each time, would look like no app a person uses.
 - **The bridge never shows the person online.** WhatsApp would then also say who is typing, but everyone would see the
   person online whenever the phone connects, and WhatsApp on their phone would stop notifying.
 - **One program for every system** (`DESKTOP.md`, On a phone). The phone's bridge and the computer's helper did the same

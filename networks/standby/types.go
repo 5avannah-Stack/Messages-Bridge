@@ -13,8 +13,8 @@ import (
 
 // Version is the helper's version; Protocol the line protocol's (docs/DESKTOP.md).
 const (
-	Version  = "0.6.0"
-	Protocol = 4
+	Version  = "0.7.0"
+	Protocol = 5
 )
 
 // Account states, as docs/DESKTOP.md names them.
@@ -190,6 +190,20 @@ type MediaFile struct {
 	Mime string `json:"mime"`
 }
 
+// Person is one of a group's people. ID is the sender in their messages; Me is the linked account itself.
+type Person struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Phone string `json:"phone"`
+	Admin bool   `json:"admin"`
+	Me    bool   `json:"me"`
+}
+
+// Picture is where the picture of a chat or a person is, "" without one.
+type Picture struct {
+	Path string `json:"path"`
+}
+
 type SendResult struct {
 	LocalID string `json:"localId"`
 	Network string `json:"network"`
@@ -275,6 +289,11 @@ type Network interface {
 	// FetchMedia fetches the media of a message that came without it, by its source, and returns the saved file; ErrGone
 	// when it's lost. It blocks while it does.
 	FetchMedia(m Message) (string, error)
+	// People is who is in a group. It blocks while it asks the network.
+	People(chat string) ([]Person, error)
+	// Picture is the file with the picture of a chat or a person, fetched when it's older than a day, or "" without one.
+	// While the network isn't connected it's the one from before.
+	Picture(id string) (string, error)
 	// MarkRead sends read receipts for m and everything before it in its chat.
 	MarkRead(m Message) error
 	Close() error

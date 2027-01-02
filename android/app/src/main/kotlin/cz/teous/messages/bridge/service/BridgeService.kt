@@ -16,6 +16,7 @@ import cz.teous.messages.bridge.contract.IBridgeListener
 import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
+import cz.teous.messages.bridge.contract.Person
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.contract.ServerNetwork
 import cz.teous.messages.bridge.hub
@@ -107,6 +108,10 @@ open class BridgeService : Service() {
         override fun edit(network: String, chatId: String, messageId: String, text: String) = call { hub.edit(network, chatId, messageId, text) }
 
         override fun deleteForEveryone(network: String, chatId: String, messageId: String) = call { hub.delete(network, chatId, messageId) }
+
+        override fun people(network: String, chatId: String): Array<Person> = call { hub.people(network, chatId).toTypedArray() }
+
+        override fun openPicture(network: String, id: String): ParcelFileDescriptor? = call { hub.openPicture(network, id) }
 
         override fun setServerNetworks(networks: Array<out ServerNetwork>) = call { hub.setServer(networks.associate { it.network to it.working }) }
     }

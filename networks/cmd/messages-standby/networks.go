@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -80,6 +81,18 @@ func (n waNet) FetchMedia(m standby.Message) (string, error) {
 	return path, err
 }
 
+func (n waNet) People(chat string) ([]standby.Person, error) { return people(n.b.People(chat)) }
+func (n waNet) Picture(id string) (string, error)            { return n.b.Picture(id) }
+
+// people reads the list a network gives as JSON.
+func people(list string, err error) ([]standby.Person, error) {
+	if err != nil {
+		return nil, err
+	}
+	var all []standby.Person
+	return all, json.Unmarshal([]byte(list), &all)
+}
+
 // waSender is a message's sender as whatsapp wants it: empty for the person's own.
 func waSender(m standby.Message) string {
 	if m.FromMe {
@@ -130,6 +143,9 @@ func (n signalNet) Send(chat, text string, f *standby.File, quote *standby.Messa
 	}
 	return n.b.SendMedia(chat, f.Path, f.Kind, f.Mime, text, f.Name, int64(f.Seconds), replyTo)
 }
+
+func (n signalNet) People(chat string) ([]standby.Person, error) { return people(n.b.People(chat)) }
+func (n signalNet) Picture(id string) (string, error)            { return n.b.Picture(id) }
 
 func (n signalNet) FetchMedia(m standby.Message) (string, error) {
 	path, err := n.b.FetchMedia(m.Chat, m.ID, m.Mime, m.Source())

@@ -25,6 +25,7 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/store"
 	"go.mau.fi/util/dbutil"
 
+	"cz.teous/messages-bridge/networks/internal/face"
 	"cz.teous/messages-bridge/networks/internal/sqlite"
 )
 
@@ -40,6 +41,7 @@ type Bridge struct {
 	container *store.Container
 	listener  Listener
 	mediaDir  string
+	faces     face.Store // people.go
 
 	mu          sync.Mutex
 	cli         *signalmeow.Client // nil until linked
@@ -89,6 +91,7 @@ func open(db *sql.DB, listener Listener, mediaDir string) (*Bridge, error) {
 		return nil, err
 	}
 	b := &Bridge{db: db, container: container, listener: listener, mediaDir: mediaDir}
+	b.faces.Dir = mediaDir
 	devices, err := container.GetAllDevices(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("device: %w", err)

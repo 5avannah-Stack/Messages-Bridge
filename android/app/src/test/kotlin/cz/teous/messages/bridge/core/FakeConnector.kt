@@ -5,6 +5,7 @@ import cz.teous.messages.bridge.contract.LoginFlow
 import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
 import cz.teous.messages.bridge.contract.NetworkInfo
+import cz.teous.messages.bridge.contract.Person
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -93,6 +94,16 @@ class FakeConnector(val dir: File, val sink: ConnectorSink) : Connector {
         calls += "fetch $source"
         return File(dir, "media/${message.id}").apply { writeText(files[source] ?: throw MediaGone()) }
     }
+
+    var people = emptyList<Person>()
+    var picture: File? = null
+
+    override fun people(chatId: String): List<Person> {
+        if (failSend) throw IllegalStateException("synthetic failure")
+        return people
+    }
+
+    override fun picture(id: String) = picture
 
     override fun markRead(chatId: String, message: Message) {
         calls += "markRead ${message.id}"

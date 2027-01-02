@@ -60,6 +60,7 @@ type params struct {
 	Offset    int    `json:"offset"`
 	Limit     int    `json:"limit"`
 	Chat      string `json:"chat"`
+	ID        string `json:"id"`
 	BeforeMs  int64  `json:"beforeMs"`
 	BeforeID  string `json:"beforeId"`
 	Text      string `json:"text"`
@@ -199,6 +200,11 @@ func (s *Server) call(hub *Hub, method string, raw json.RawMessage) (any, error)
 		return nil, hub.Delete(p.Network, p.Chat, p.MessageID)
 	case "media":
 		return hub.Media(p.Network, p.Chat, p.MessageID)
+	case "people":
+		return hub.People(p.Network, p.Chat)
+	case "picture":
+		path, err := hub.Picture(p.Network, p.ID)
+		return Picture{Path: path}, err
 	case "markRead":
 		return nil, hub.MarkRead(p.Network, p.Chat, p.MessageID)
 	case "listen":

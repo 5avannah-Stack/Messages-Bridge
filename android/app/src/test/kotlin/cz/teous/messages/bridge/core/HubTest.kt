@@ -12,6 +12,7 @@ import cz.teous.messages.bridge.contract.IBridgeListener
 import cz.teous.messages.bridge.contract.LinkPreview
 import cz.teous.messages.bridge.contract.LoginStep
 import cz.teous.messages.bridge.contract.Message
+import cz.teous.messages.bridge.contract.Person
 import cz.teous.messages.bridge.contract.Reaction
 import cz.teous.messages.bridge.contract.SendRequest
 import cz.teous.messages.bridge.contract.SendResult
@@ -547,6 +548,25 @@ class HubTest {
 
     companion object {
         const val CHAT = "10000000002@s.whatsapp.net"
+    }
+
+    @Test
+    fun aGroupsPeopleAreAskedOfTheNetworkAndPicturesDontWakeIt() {
+        val hub = hub()
+        fake.sink.chat(Chat().apply { id = CHAT; name = "Synthetic Group"; type = Chat.TYPE_GROUP; unread = -1 })
+        fake.people = GoEvents.people("""[{"id":"1","phone":"10000000001","admin":true,"me":true},{"id":"2","name":"Synthetic Friend"}]""")
+        assertNull(hub.openPicture(FakeConnector.ID, CHAT))
+        fake.picture = File(fake.dir, "face.jpg").apply { writeText("synthetic") }
+        assertEquals("synthetic", ParcelFileDescriptor.AutoCloseInputStream(hub.openPicture(FakeConnector.ID, CHAT)).use { String(it.readBytes()) })
+        assertFalse("connect" in fake.calls)
+
+        val (me, friend) = hub.people(FakeConnector.ID, CHAT)
+        assertEquals(listOf("1", null, "10000000001", true, true), listOf(me.id, me.name, me.phone, me.admin, me.me))
+        assertEquals(listOf("2", "Synthetic Friend", null, false, false), listOf(friend.id, friend.name, friend.phone, friend.admin, friend.me))
+        assertTrue("connect" in fake.calls)
+        fake.failSend = true
+        assertThrows(IllegalStateException::class.java) { hub.people(FakeConnector.ID, CHAT) }
+        assertThrows(IllegalArgumentException::class.java) { hub.people(FakeConnector.ID, "nobody") }
     }
 
     /** Android passes at most 1 MB between apps in one answer, and a page can hold many links. */

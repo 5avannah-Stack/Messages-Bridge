@@ -81,6 +81,9 @@ func (n igNet) Edit(m standby.Message, text string) error { return n.b.Edit(m.Ch
 func (n igNet) Delete(m standby.Message) error            { return n.b.Delete(m.Chat, m.ID) }
 func (n igNet) MarkRead(m standby.Message) error          { return n.b.MarkRead(m.Chat, m.ID, m.Timestamp) }
 
+func (n igNet) People(chat string) ([]standby.Person, error) { return people(n.b.People(chat)) }
+func (n igNet) Picture(id string) (string, error)            { return n.b.Picture(id) }
+
 func (n igNet) FetchMedia(m standby.Message) (string, error) {
 	path, err := n.b.FetchMedia(m.Chat, m.ID, m.Mime, m.Source())
 	if errors.Is(err, instagram.ErrMediaGone) {
