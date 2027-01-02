@@ -20,8 +20,8 @@ android {
         // 29 is the lowest Android these apps support. Newer APIs sit behind `Build.VERSION.SDK_INT` checks.
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.1.6"
+        versionCode = 8
+        versionName = "0.1.7"
     }
 
     signingConfigs {
